@@ -109,6 +109,41 @@ Attaching a stub controller to make them green today was considered and rejected
 create a second source of truth for hub policy, which is exactly what the Phase 1/Phase 3
 split exists to prevent.
 
+### 2.1 Proof that the green ones can go red
+
+Fifteen passing scenarios mean nothing on their own. A scenario that cannot fail still
+prints `PASS`, and it costs more than an absent one because it retires the reviewer's
+attention. `make mutation` breaks each safety rule on a throwaway copy of the tree and
+fails if the scenario guarding it stays green:
+
+| Rule broken | Guarding scenario | Result |
+|---|---|---|
+| Relay restore policy at boot | `power_outage_and_restore` | caught |
+| Wall-switch reflex made to need the hub | `hub_offline_wall_switch_still_works` | caught |
+| Dry-run interlock removed | `geyser_dry_run_attempt` | caught |
+| Overflow interlock removed | `tank_overflow_prevention` | caught |
+| Meter trusts a modified sine wave | `inverter_modified_sine` | caught |
+| Radar bleed-through disabled | `mmwave_neighbour_bleed_through` | caught |
+
+**This found a real defect on its first run**, and it is worth recording rather than
+quietly fixing. `power_outage_and_restore` — the scenario guarding the flagship promise —
+passed with the restore policy deleted.
+
+The reason is instructive. For a fail-open contactor the coil drops out the moment the
+supply goes, so the contact is already open before any firmware runs. `ALWAYS_OFF` at boot
+is redundant on that path, and what actually protects the geyser is `RelayChannel.validate()`
+refusing a latching relay for that load in the first place. The scenario was asserting an
+outcome the physics produced on its own, and would have kept printing `PASS` while the
+policy it claimed to test rotted away.
+
+Where `restore_mode` is genuinely the only thing deciding is a **warm restart with the
+supply up** — the OTA case. The coil never de-energises, none of the outage physics applies,
+and without the policy a firmware update hands the customer a 3 kW element heating an empty
+tank overnight. The scenario now runs that leg. It was never covered before.
+
+A mutation whose pattern no longer matches the source reports `NOT-APPLIED` and fails the
+run, so this check cannot silently stop testing anything.
+
 ---
 
 ## 3. What is deliberately not built
