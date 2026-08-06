@@ -53,10 +53,36 @@ from sim.devices.common import (
 from sim.esphome_api import UNAVAILABLE, Entity
 from sim.util import clamp as _clamp
 
-__all__ = ["VirtualGateNode", "BarrierState", "DEFAULT_TRAVEL_S"]
+__all__ = [
+    "VirtualGateNode",
+    "BarrierState",
+    "DEFAULT_TRAVEL_S",
+    "BARRIER_PULSE_S",
+    "PHOTOCELL_CLEAR_S",
+    "LOOP_DEBOUNCE_S",
+]
 
 #: Seconds the arm takes to travel end to end.  Six is a typical 3 m boom.
 DEFAULT_TRAVEL_S = 6.0
+
+#: How long the dry contact into the barrier controller is held closed.  The
+#: relay is a momentary, exactly as a wall button is: long enough for the
+#: controller's own input debounce, short enough that a stuck action cannot look
+#: like a held button.  ``barrier_open`` and ``barrier_close`` ARE those
+#: contacts, so they are on for the pulse and off for the rest of the stroke --
+#: what the arm is doing is ``barrier_state``, which is built from limits.
+BARRIER_PULSE_S = 0.5
+
+#: ``delayed_off: 300ms`` on the photocell, from the firmware.  Asymmetric on
+#: purpose: blocked is published on the edge with no delay, because the arm is
+#: moving, while clear has to hold for 300 ms before it is believed.  A
+#: flickering beam must not hand the barrier a momentary all-clear to start
+#: closing on.
+PHOTOCELL_CLEAR_S = 0.3
+
+#: ``delayed_on_off: 50ms`` on the loop detector.  A buried loop's output is a
+#: relay contact and it bounces.
+LOOP_DEBOUNCE_S = 0.05
 
 #: Position tolerance at which a limit switch is considered made.  A real
 #: barrier has a microswitch with a few degrees of travel behind it; this is the
@@ -72,6 +98,13 @@ class BarrierState(str, Enum):
     OPENING = "opening"
     OPEN = "open"
     CLOSING = "closing"
+    #: Neither limit made and nothing moving.  A literal string and not an
+    #: unavailable state, because ESPHome's ``TextSensor`` has no missing-state
+    #: path -- ``text_sensor.h`` exposes ``publish_state(std::string)`` and
+    #: nothing else -- so a template text sensor cannot say "I do not know" the
+    #: way a numeric sensor can.  The firmware publishes this word; a hub rule
+    #: matching on it is matching on what the wire carries.
+    UNKNOWN = "unknown"
 
 
 class VirtualGateNode(VirtualDevice):
@@ -79,8 +112,15 @@ class VirtualGateNode(VirtualDevice):
 
     Entities: ``barrier_open`` and ``barrier_close`` (switch); ``loop_detector``
     and ``photocell`` (binary_sensor); ``last_tag`` and ``barrier_state``
-    (text_sensor); ``tag_reads_today`` (sensor).  Service:
-    ``present_tag(uid)``.
+    (text_sensor); ``tag_reads_today`` (sensor).
+
+    :meth:`present_tag` is registered as a service so a scenario has some way to
+    put a fob against the reader, and it is a **test injection point rather than
+    a modelled API surface**.  The firmware deliberately exposes no equivalent
+    ``api: actions:`` entry: an action that accepted a UID would let anything
+    which can reach the node forge a credential, which is the on-node-whitelist
+    objection pointed the other way.  Services are not part of
+    :meth:`entity_manifest`, so this costs the Phase 2 diff nothing.
 
     Config keys (from the house YAML ``devices:`` block):
         room: the gateway itself -- the space the arm sweeps through.  A body
@@ -149,10 +189,19 @@ class VirtualGateNode(VirtualDevice):
         self._travel_started_s = 0.0
         self._travel_handle: Optional[TimerHandle] = None
 
+        #: Raw loop input, and the debounced value the entity carries.
         self._loop_occupied = False
+        self._loop_state = False
+        self._loop_handle: Optional[TimerHandle] = None
         #: ``None`` means "read the gateway"; a bool pins the beam for a
         #: scenario that has no body to put in the way.
         self._photocell_forced: Optional[bool] = None
+        #: The beam after ``delayed_off: 300ms``.  This is what the interlock
+        #: reads, because it is what the firmware's interlock reads.
+        self._photocell_state = False
+        self._photocell_handle: Optional[TimerHandle] = None
+        #: Timers releasing the two dry contacts at the end of their pulse.
+        self._pulse_handles: Dict[str, TimerHandle] = {}
         self._tag_reads = 0
         self._tag_day: Optional[date] = None
 
@@ -228,15 +277,21 @@ class VirtualGateNode(VirtualDevice):
         return _clamp(self._travel_from + moved, 0.0, 1.0)
 
     @property
-    def barrier_state(self) -> Any:
-        """The controller's view of the arm, or ``UNAVAILABLE``.
+    def barrier_state(self) -> str:
+        """The controller's view of the arm.
 
         Mid-travel with the motor stopped -- a power cut caught the arm at
         forty-five degrees -- neither limit switch is made and the controller
         genuinely does not know which end it is nearer.  Guessing "closed"
         there would tell the hub the gateway is secure when there is a gap under
         the arm; guessing "open" would tell it the gateway is clear when the arm
-        is across it.  Both are worse than saying nothing.
+        is across it.  Both are worse than admitting it.
+
+        It admits it with the word ``"unknown"`` rather than with an unavailable
+        state, and that is forced by the hardware: an ESPHome ``TextSensor`` can
+        only ``publish_state(std::string)``.  There is no missing-state path on
+        a template text sensor, so "I do not know" has to be spelled out.  A hub
+        rule reading this entity must match the string.
         """
         if self._direction > 0:
             return BarrierState.OPENING.value
@@ -246,7 +301,7 @@ class VirtualGateNode(VirtualDevice):
             return BarrierState.OPEN.value
         if self._position <= LIMIT_EPSILON:
             return BarrierState.CLOSED.value
-        return UNAVAILABLE
+        return BarrierState.UNKNOWN.value
 
     # ------------------------------------------------------------------ inputs
 
@@ -256,11 +311,31 @@ class VirtualGateNode(VirtualDevice):
         Driven by a scenario rather than by the world model: the house has
         people in it, not cars, and inventing a vehicle model to move one
         rectangle over another would add physics nothing else reads.
+
+        The published value lags by the firmware's ``delayed_on_off: 50ms``.
+        A buried loop's output is a relay contact and it bounces; 50 ms is
+        bounce, not policy.
         """
         self._loop_occupied = bool(occupied)
         self.log_event("gate.loop", occupied=self._loop_occupied)
-        if self.powered and self.booted:
-            self.loop_entity.publish(self._loop_occupied)
+        if not (self.powered and self.booted):
+            return
+        if self._loop_handle is not None:
+            self.clock.cancel(self._loop_handle)
+            self._loop_handle = None
+        if self._loop_occupied == self._loop_state:
+            return
+        self._loop_handle = self.clock.after(
+            LOOP_DEBOUNCE_S, self._settle_loop, name=f"gate-loop:{self.name}"
+        )
+
+    def _settle_loop(self) -> None:
+        """The loop input has held its new value for the debounce window."""
+        self._loop_handle = None
+        if not (self.powered and self.booted):
+            return
+        self._loop_state = self._loop_occupied
+        self.loop_entity.publish(self._loop_state)
 
     def set_photocell(self, blocked: Optional[bool]) -> None:
         """Force the safety beam, or hand it back to the gateway.
@@ -273,7 +348,7 @@ class VirtualGateNode(VirtualDevice):
         self._refresh_photocell()
 
     def photocell_blocked(self) -> bool:
-        """Is anything standing in the beam?
+        """Is anything standing in the beam, before the filter?
 
         A forced value wins; otherwise any body in the gateway breaks it.  That
         second path is what makes the safety reflex testable against the world
@@ -287,14 +362,49 @@ class VirtualGateNode(VirtualDevice):
             return False
         return occupancy.bodies_in(self.room_name) > 0
 
+    @property
+    def photocell_state(self) -> bool:
+        """The beam after ``delayed_off: 300ms`` -- what the interlock reads."""
+        return self._photocell_state
+
     def _refresh_photocell(self) -> None:
-        """Publish the beam and run the safety reflex against it."""
+        """Run the beam through its filter and the safety reflex against it.
+
+        Asymmetric, and the asymmetry is the whole safety argument.  BLOCKED is
+        published on the edge with nothing in the way of it, because the arm is
+        moving and every millisecond is travel towards whatever broke the beam.
+        CLEAR has to hold for 300 ms before it is believed, so a flickering beam
+        -- rain on the lens, a vehicle's grille, a failing emitter -- cannot hand
+        the barrier a momentary all-clear to start closing on.
+        """
         if not self.powered or not self.booted:
             return
-        blocked = self.photocell_blocked()
-        self.photocell_entity.publish(blocked)
-        if blocked and self._direction < 0:
-            self._abort_close()
+        raw = self.photocell_blocked()
+        if raw:
+            if self._photocell_handle is not None:
+                self.clock.cancel(self._photocell_handle)
+                self._photocell_handle = None
+            if not self._photocell_state:
+                self._photocell_state = True
+                self.photocell_entity.publish(True)
+            if self._direction < 0:
+                self._abort_close()
+            return
+        if not self._photocell_state or self._photocell_handle is not None:
+            return
+        self._photocell_handle = self.clock.after(
+            PHOTOCELL_CLEAR_S, self._settle_photocell, name=f"gate-beam:{self.name}"
+        )
+
+    def _settle_photocell(self) -> None:
+        """The beam has been clear for the whole delayed_off window."""
+        self._photocell_handle = None
+        if not (self.powered and self.booted):
+            return
+        if self.photocell_blocked():
+            return
+        self._photocell_state = False
+        self.photocell_entity.publish(False)
 
     # ---------------------------------------------------------------- commands
 
@@ -322,8 +432,9 @@ class VirtualGateNode(VirtualDevice):
 
     def open_barrier(self, *, source: str = "local") -> None:
         """Send the arm up.  Always allowed -- up is the safe direction."""
-        self.open_entity.publish(True)
+        self._release_pulse("barrier_close")
         self.close_entity.publish(False)
+        self._pulse("barrier_open")
         self.log_event("gate.open_commanded", source=source)
         self._start_travel(+1)
 
@@ -337,13 +448,42 @@ class VirtualGateNode(VirtualDevice):
         and the refusal is visible as ``barrier_state`` failing to become
         ``closing``.
         """
-        self.close_entity.publish(True)
+        self._release_pulse("barrier_open")
         self.open_entity.publish(False)
+        self._pulse("barrier_close")
         self.log_event("gate.close_commanded", source=source)
-        if self.photocell_blocked():
+        if self.photocell_state:
             self._abort_close()
             return
         self._start_travel(-1)
+
+    def _pulse(self, object_id: str) -> None:
+        """Close a dry contact for ``BARRIER_PULSE_S`` and then release it.
+
+        The entity IS the relay, so it follows the relay: on for the pulse, off
+        for the rest of the stroke.  Holding it true for the whole travel -- which
+        an earlier version of this file did -- would describe a contact the
+        barrier controller expects as a momentary being held closed for six
+        seconds, and would leave the hub reading the contact when it meant to
+        read the arm.  The arm is ``barrier_state``.
+        """
+        entity = self.api.entity(object_id)
+        entity.publish(True)
+        handle = self._pulse_handles.pop(object_id, None)
+        if handle is not None:
+            self.clock.cancel(handle)
+        self._pulse_handles[object_id] = self.clock.after(
+            BARRIER_PULSE_S,
+            lambda: self._release_pulse(object_id),
+            name=f"gate-pulse:{self.name}:{object_id}",
+        )
+
+    def _release_pulse(self, object_id: str) -> None:
+        handle = self._pulse_handles.pop(object_id, None)
+        if handle is not None:
+            self.clock.cancel(handle)
+        if self.powered and self.booted:
+            self.api.entity(object_id).publish(False)
 
     # ------------------------------------------------------------------ travel
 
@@ -381,8 +521,6 @@ class VirtualGateNode(VirtualDevice):
             self._position = 0.0
         self._direction = 0
         self._motor.set(False, source="gate")
-        self.open_entity.publish(False)
-        self.close_entity.publish(False)
         self._publish_state()
         self.log_event(
             "gate.arrived",
@@ -397,7 +535,7 @@ class VirtualGateNode(VirtualDevice):
         makes towards whatever broke it.
         """
         self.log_event("gate.photocell_abort", position=round(self.position, 3))
-        self.close_entity.publish(False)
+        self._release_pulse("barrier_close")
         self.open_barrier(source="photocell")
 
     def _stop_motor(self) -> None:
@@ -450,15 +588,23 @@ class VirtualGateNode(VirtualDevice):
         """
         self._cancel_travel()
         self._direction = 0
+        for object_id in ("barrier_open", "barrier_close"):
+            self._pulse_handles.pop(object_id, None)
         self.open_entity.publish(False)
         self.close_entity.publish(False)
-        # RAM, and only RAM.  Republishing a UID read before the reset would
-        # hand the hub a stale credential that looks exactly like a fresh one.
-        self.last_tag_entity.publish(UNAVAILABLE)
+        # RAM, and only RAM.  The state is cleared rather than published:
+        # firmware never publishes last_tag at boot at all, so the entity simply
+        # has no state and the API reports missing_state.  Republishing a UID
+        # read before the reset would hand the hub a stale credential that looks
+        # exactly like a fresh one, and publishing "unavailable" would be a
+        # message the real node does not send.
+        self.last_tag_entity.state = UNAVAILABLE
         self._tag_day = self.clock.now.date()
         self.tag_reads_entity.publish(float(self._tag_reads))
-        self.loop_entity.publish(self._loop_occupied)
-        self.photocell_entity.publish(self.photocell_blocked())
+        self._loop_state = self._loop_occupied
+        self.loop_entity.publish(self._loop_state)
+        self._photocell_state = self.photocell_blocked()
+        self.photocell_entity.publish(self._photocell_state)
         self._publish_state()
 
     def on_power_loss(self) -> None:
@@ -469,8 +615,12 @@ class VirtualGateNode(VirtualDevice):
 
     def on_tick(self, dt: float) -> None:
         self._roll_day()
-        self.loop_entity.publish(self._loop_occupied)
         self._refresh_photocell()
+        # Republished every tick, but Entity.publish is edge-triggered, so the
+        # API sees a message only when the word changes -- which is the
+        # firmware's behaviour, where publish_barrier_state runs on boot, on
+        # each command, on each limit-switch transition and on the photocell
+        # abort, and nowhere else.
         self._publish_state()
 
     def _publish_state(self) -> None:

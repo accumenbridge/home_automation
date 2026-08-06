@@ -1,0 +1,214 @@
+# A resident drives up to the society gate at eight in the evening, taps a fob,
+# drives through, and somebody walks under the arm while it is coming down.
+#
+# Two things are being proved and they are the two halves of what a gate node is
+# allowed to be.
+#
+# WHAT IT MUST NOT DO. The fob is presented and the barrier does not move. The
+# node reads a UID, publishes it, and stops. There is no whitelist on the pillar
+# and no "allow if the hub is unreachable" fallback, because an access decision
+# taken on the node is an access decision that cannot be revoked: the day a fob
+# is cloned or a resident moves out, the correction has to reach every gate, and
+# a node that decides on its own keeps granting access while it is offline. What
+# that costs is real and accepted -- with the hub down nobody gets in on a tag
+# and the guard lifts the arm by hand, which is a failure everyone can see.
+#
+# WHAT IT MUST DO, ON ITS OWN, WITH NO NETWORK. A beam broken while the arm is
+# coming down stops the close and sends the arm back up. That reflex is on the
+# chip because a boom arm is the only load in this product that can put steel
+# through a windscreen, and every millisecond spent waiting for a hub is travel
+# the arm makes towards whatever broke the beam.
+#
+# This is also the only scenario that instantiates a gate node, which is what
+# lets tools/entity_diff.py compare gate-main.yaml against anything at all --
+# the extractor builds its simulated side out of the houses that scenarios load,
+# and society_gate was previously loaded by nothing.
+name: gate_photocell_reopens_barrier
+description: >-
+  A tag is read and moves nothing; the hub opens the barrier; a body steps into
+  the gateway while the arm is closing and the arm goes back up on its own.
+house: society_gate
+start: "2025-06-14 20:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "20:00:00"
+    action: log.mark
+    text: "barrier down, gateway clear, guard in the cabin"
+
+  # --- a car arrives and a fob is presented ---------------------------------
+  - at: "20:00:10"
+    action: gate.loop
+    occupied: true
+  - at: "20:00:15"
+    action: gate.present_tag
+    uid: "04:A2:B3:C4"
+
+  # --- the hub decides, and only then does anything move --------------------
+  - at: "20:00:20"
+    action: switch.turn_on
+    target: gate1.barrier_open
+
+  # --- through, and the hub sends it back down ------------------------------
+  - at: "20:00:40"
+    action: gate.loop
+    occupied: false
+  - at: "20:00:45"
+    action: switch.turn_on
+    target: gate1.barrier_close
+
+  # --- and somebody walks into the gateway ----------------------------------
+  - at: "20:00:47"
+    action: person.move
+    who: guard
+    to: gate
+  - at: "20:01:00"
+    action: log.mark
+    text: "arm back up with a body under it"
+
+assertions:
+  # --- the baseline ----------------------------------------------------------
+  - at: "20:00:05"
+    entity: gate1.barrier_state
+    state: "closed"
+    because: >-
+      The closed limit switch is made, so the node reports a reading rather than
+      a belief. Everything below is measured against this, and a run that opened
+      with the arm already up would prove nothing about the reflex.
+
+  # --- the loop is a fact, not an instruction -------------------------------
+  - at: "20:00:12"
+    entity: gate1.loop_detector
+    state: "on"
+    because: >-
+      A vehicle is over the buried loop and the node says so, 50 ms after the
+      detector's contact settled. Auto-opening on the loop is a policy -- right
+      at an exit, catastrophic at an entrance -- so it belongs in the hub with
+      every other policy, and this entity is the raw input it will be built on.
+
+  - at: "20:00:12"
+    entity: gate1.barrier_state
+    state: "closed"
+    because: >-
+      A car on the loop, and the arm has not moved. If the node opened on the
+      loop, every reversing lorry and every delivery van waiting at the kerb
+      would open the gate to the whole street.
+
+  # --- the tag is published and decides nothing -----------------------------
+  - at: "20:00:16"
+    entity: gate1.last_tag
+    state: "04:A2:B3:C4"
+    because: >-
+      Verbatim, case and colons intact. A node that normalised the UID would
+      make the hub's whitelist agree with the reader only by coincidence, and the
+      coincidence would hold right up until somebody added a fob whose UID
+      differed only in the part being normalised away.
+
+  - at: "20:00:16"
+    entity: gate1.tag_reads_today
+    state: 1
+    because: >-
+      One read, counted. The count is the raw number of taps; who they belonged
+      to and whether any of them should have been let in is not a question this
+      node is equipped to ask.
+
+  - at: "20:00:16"
+    entity: gate1.barrier_state
+    state: "closed"
+    because: >-
+      THE ASSERTION THIS SCENARIO EXISTS FOR, PART ONE. A valid resident fob was
+      held against the reader and the arm did not twitch. There is no whitelist
+      on this node to match it against and no fallback that would let it decide
+      for itself, so the only thing a tag can do here is get published.
+
+  - at: "20:00:16"
+    event: relay.changed
+    where: {load: barrier}
+    never: true
+    because: >-
+      Stated against the contactor as well as against the reported state,
+      because "the barrier did not move" and "nothing energised the motor" are
+      different claims and only the second one rules out a node that pulsed a
+      relay and then lied about it.
+
+  # --- the hub opens it, and the contact is a momentary ---------------------
+  - at: "20:00:21"
+    entity: gate1.barrier_state
+    state: "opening"
+    because: >-
+      A command from the hub does move the arm. The node is not refusing to
+      open -- it is refusing to be the thing that decides, which is a different
+      and much narrower refusal.
+
+  - at: "20:00:21"
+    entity: gate1.barrier_open
+    state: "off"
+    because: >-
+      The dry contact has already released, half a second after it closed, while
+      the arm is still travelling. That entity IS the relay into the site
+      controller's OPEN terminal -- a momentary, exactly as a wall button is --
+      and the controller owns the stroke from there. A hub reading this entity to
+      mean "still opening" would be reading the button and not the gate.
+
+  - at: "20:00:27"
+    entity: gate1.barrier_state
+    state: "open"
+    because: >-
+      Six seconds of travel and the open limit switch is made. The arm is up
+      because a limit switch says so, not because a timer expired.
+
+  # --- coming down, and a body steps into the gateway -----------------------
+  - at: "20:00:46"
+    entity: gate1.barrier_state
+    state: "closing"
+    because: >-
+      The gateway was clear when the close was commanded, so the stroke started.
+      Without this the abort below could be passing on a barrier that never
+      moved in the first place.
+
+  - at: "20:00:48"
+    entity: gate1.photocell
+    state: "on"
+    because: >-
+      The beam is broken by a person, not by a scenario poking an entity. The
+      photocell is wired to its normally-closed contact, so a cut cable, a lost
+      beam supply or a failed emitter would present exactly as this does --
+      BLOCKED -- and the barrier would refuse to close. Wire it the other way
+      and those three faults all read "clear" while the arm comes down.
+
+  - at: "20:00:48"
+    entity: gate1.barrier_state
+    state: "opening"
+    because: >-
+      THE ASSERTION THIS SCENARIO EXISTS FOR, PART TWO. Same instant the beam
+      broke: the arm is already going back up. No debounce on the blocked edge,
+      no confirmation, no hub -- the reflex is on the chip, and it has to be,
+      because the network round trip it would otherwise wait for is measured in
+      arm travel towards a person.
+
+  - at: "20:00:55"
+    entity: gate1.barrier_state
+    state: "open"
+    because: >-
+      All the way back up, not merely stopped. Stopping would leave a steel arm
+      at head height over somebody who is still standing under it, so the reflex
+      reverses rather than halts.
+
+  - at: "20:01:00"
+    event: gate.photocell_abort
+    count: 1
+    because: >-
+      Once, cleanly. An abort that re-fired every tick while the body stayed in
+      the gateway would make this count unstateable, and would also mean the
+      node was re-commanding a controller that had already been told.
+
+  - at: "20:01:00"
+    world: "people.guard.room"
+    state: "gate"
+    because: >-
+      Ground truth, stated against the house rather than against a sensor: there
+      really is a person standing in the gateway. Everything above is a claim
+      about what the silicon did in response to a fact this line establishes
+      independently.

@@ -84,6 +84,15 @@ MUTATIONS: List[Mutation] = [
         "never estimated silently",
     ),
     Mutation(
+        name="barrier_stops_but_does_not_reverse",
+        file="sim/devices/gate_node.py",
+        old='        self._release_pulse("barrier_close")\n        self.open_barrier(source="photocell")',
+        new='        self._release_pulse("barrier_close")',
+        scenario="gate_photocell_reopens_barrier",
+        promise="a beam broken while the arm is coming down sends the arm back "
+        "UP -- stopping leaves steel at head height over whoever is under it",
+    ),
+    Mutation(
         name="radar_never_bleeds_through_a_partition",
         file="sim/devices/presence_node.py",
         old="        for other in occupancy.radar_rooms(self.room_name, bleed_rooms=self.bleed_rooms):",

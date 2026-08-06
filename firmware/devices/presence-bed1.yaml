@@ -1,0 +1,15 @@
+# Bedroom 1 presence node.
+#
+# bed1 and bed2 are separated by a THIN partition, and 24 GHz passes straight
+# through it. Aim this node at masonry, not at the bed2 wall, or shorten the
+# radar's range until the partition is out of reach -- otherwise it will hold
+# presence for the neighbouring room's occupant, reproducibly. The range is set
+# on the module (see the note on LD2410 config entities in
+# firmware/packages/presence.yaml), not in this file, and the acceptance
+# numbers are in docs/calibration.md 2.
+substitutions:
+  device_name: veyviz-presence-bed1
+  friendly_name: Bedroom 1 Presence
+
+packages:
+  presence: !include ../packages/presence.yaml

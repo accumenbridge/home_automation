@@ -132,10 +132,27 @@ def _named_entities(entry: Dict[str, Any], _depth: int = 0) -> List[str]:
     ``disabled_by_default`` is the marker: ESPHome's validation stamps it onto
     every real entity, so it distinguishes an entity config from an incidental
     mapping that happens to carry a ``name``.
+
+    INTERNAL ENTITIES ARE NOT ENTITIES HERE. An entity declared without a
+    ``name:`` is internal -- it exists on the chip and never reaches the API,
+    which is how ``grid_adc`` feeds ``ct_clamp`` and how the gate's limit
+    switches feed ``barrier_state`` without either becoming something a hub
+    rule could be written against. ESPHome's validation still stamps a ``name:``
+    onto them, derived from the ``id:``, alongside ``internal: true``. Matching
+    on the name alone therefore reported a divergence for every internal entity
+    in the tree, and the only way to clear it would have been to add entities to
+    the simulator that the real device never puts on the wire -- i.e. to make
+    the simulator less faithful in order to make its acceptance test pass. This
+    compares what crosses the API, so it skips what ESPHome marks internal.
     """
     out: List[str] = []
     name = entry.get("name")
-    if isinstance(name, str) and name and "disabled_by_default" in entry:
+    if (
+        isinstance(name, str)
+        and name
+        and "disabled_by_default" in entry
+        and entry.get("internal") is not True
+    ):
         out.append(esphome_object_id(name))
     if _depth < 3:
         for value in entry.values():

@@ -81,13 +81,18 @@ assertions:
       never reveals the fault this scenario is about.
 
   - at: "21:01:01"
-    entity: presence_bed1.mmwave_distance
+    entity: presence_bed1.mmwave_moving_distance
+    min: 20.0
     max: 420.0
     because: >-
       bed1 is 420 cm deep and the target is inside that, so this body is in the
       room the node is mounted in. The contrast with the bleed-through scenario,
       where the same node reported 499 cm, is the only thing in the raw data
-      that separates "somebody is here" from "somebody is next door".
+      that separates "somebody is here" from "somebody is next door". She is
+      walking, so it is the MOVING range that carries her. The lower bound is
+      not decoration: a no-target frame puts a uint16 zero in this field, and
+      without it "<= 420 cm" would be satisfied by the module reporting nothing
+      at all.
 
   # --- she sits down, and the PIR gives up ----------------------------------
   - at: "21:01:12"
@@ -150,12 +155,18 @@ assertions:
       requires no optimism from the module and no hysteresis from the hub.
 
   - at: "21:11"
-    entity: presence_bed1.mmwave_target_count
-    state: 1
+    entity: presence_bed1.mmwave_detection_distance
+    min: 20.0
+    max: 420.0
     because: >-
-      One body, held steadily. A count that wandered between 0 and 1 would let a
-      dwell timer reset itself and reintroduce the flicker the radar was fitted
-      to remove.
+      Ten minutes in, the module still has a resolved target, at a range inside
+      this room. This replaces an earlier assertion on a target COUNT of 1: an
+      LD2410 is single-target and publishes no count -- that is an LD2450
+      quantity. What the count was guarding is intact, because the detection
+      range collapses to the no-target zero the instant the module resolves
+      nothing, so a target that wandered in and out would fail the lower bound
+      here exactly as it would have failed "count == 1". A dwell timer resetting
+      itself is the failure; this is what would show it.
 
   - at: "21:16"
     entity: presence_bed1.pir
@@ -182,12 +193,15 @@ assertions:
       that nothing has moved recently.
 
   - at: "21:21"
-    entity: presence_bed1.mmwave_distance
+    entity: presence_bed1.mmwave_still_distance
+    min: 20.0
     max: 420.0
     because: >-
       Still inside the room's depth, so the target the radar is holding is the
       person in bed1 and not a neighbour bleeding through the partition. Without
-      this the run could be passing on the wrong body.
+      this the run could be passing on the wrong body. Twenty minutes in she is
+      stationary, so the STILL range is the one holding her -- and the lower
+      bound keeps a no-target zero from satisfying the upper one.
 
   - at: "21:21"
     world: "people.amma.room"

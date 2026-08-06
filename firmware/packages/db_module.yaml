@@ -1,0 +1,262 @@
+# Distribution-board unit: four contactor channels, two metering channels, and
+# the grid-side sense that sits BEFORE the inverter changeover.
+#
+# WHY THE CONTACTORS ARE NOT LATCHING, AND WHY THAT IS NOT NEGOTIABLE.
+# The switch module uses bistable relays because a light that comes back the way
+# the customer left it is correct, and because eight coils holding continuously
+# is real inverter runtime. Neither argument survives contact with a DB. K1 is a
+# geyser and K2 is a pump on the standard build (docs/wiring-and-pinmap.md
+# §4.4): loads that turn electricity into heat, or that must not start
+# unattended. A latching contactor left closed at 22:00 re-energises a 3 kW
+# element at 03:00 in an empty house, possibly into a dry tank, with no code
+# having run and nothing to blame. A coil-held contactor simply drops out when
+# the supply goes and stays open until something asks for it.
+#
+# So: `platform: gpio` with `restore_mode: ALWAYS_OFF`. Not template + pulse, not
+# RESTORE_DEFAULT_OFF. The GPIO holds the pilot relay for as long as the channel
+# is on, the ULN2803 input has a 10 kΩ pull-down so the coil cannot pick up in
+# the ~150 ms before firmware runs, and fail-open is true in copper before it is
+# true in YAML. There is nothing to write ahead of and nothing to re-pulse.
+#
+# The side effect is intended and must be told to the customer: a warm reset --
+# OTA, watchdog, the restart button -- genuinely opens and re-closes every
+# channel, which can push a fridge or an AC into its compressor restart lockout.
+# Schedule OTA windows accordingly.
+#
+# TWO METERS, TWO UARTS. The BL0940 is a single-channel part with no bus
+# addressing, so two chips cannot share one RX line. UART0 (GPIO20/21) is free
+# because base.yaml moves the logger to USB CDC. That is the whole reason this
+# device type gives up its serial console: diagnostics go over the native API,
+# or over USB with the board isolated. `metering.yaml` is included twice, with
+# `vars:` giving each instance its own uart id, its own pins and its own entity
+# prefix. It used to be copied out longhand here instead, and the copy is what
+# the Phase 2 integration pass removed: `legacy_mode: false` and the anti-creep
+# filters are load-bearing on every meter in the product, and a load-bearing
+# constant maintained in three files is one that ends up right in two.
+#
+# PIN BUDGET, all ten usable pins spent:
+#   GPIO0  grid zero-cross opto      GPIO1  grid voltage divider (ADC1)
+#   GPIO3  K1   GPIO4  K2   GPIO5  K3   GPIO6  K4
+#   GPIO7  meter A UART TX           GPIO10 meter A UART RX (4k7 pull-up)
+#   GPIO21 meter B UART TX           GPIO20 meter B UART RX (4k7 pull-up)
+# GPIO8 is the status LED and GPIO9 the BOOT button, both from base.yaml.
+# GPIO2 carries its pull-up and nothing else. GPIO11-17 are not bonded out on
+# the MINI-1 and GPIO11 in particular compiles cleanly and then fails on the
+# bench, so it is never referenced here.
+
+substitutions:
+  device_type: db_module
+
+  # Contactor pilot drives. Active HIGH into a ULN2803 whose input carries a
+  # 10 kΩ pull-down; high-Z at reset therefore means open.
+  k1_pin: GPIO3
+  k2_pin: GPIO4
+  k3_pin: GPIO5
+  k4_pin: GPIO6
+  ch1_name: Relay1
+  ch2_name: Relay2
+  ch3_name: Relay3
+  ch4_name: Relay4
+
+  # Both meters take voltage from the LOAD side, after the changeover, on
+  # purpose -- the grid-side sense further down is what sits before it.
+  meter_a_uart_tx_pin: GPIO7
+  meter_a_uart_rx_pin: GPIO10
+  meter_b_uart_tx_pin: GPIO21
+  meter_b_uart_rx_pin: GPIO20
+
+  # BL0940 scaling. These are the schematic's values, not the chip's legacy
+  # constants -- see the legacy_mode note below. resistor_shunt is in mΩ and on
+  # this board it is not a shunt at all but the CT's equivalent: a 100 A : 50 mA
+  # unburdened clamp into the board's 10 Ω burden gives 0.5 V at 100 A, i.e.
+  # 5 mΩ equivalent. resistor_one / resistor_two are the voltage divider's low
+  # and high legs in kΩ, in the order the component expects (R1 = the small
+  # one). (TCB: confirm the burden value on the first bench unit and re-derive.)
+  meter_shunt_mohm: "5.0"
+  divider_r1_kohm: "0.51"
+  divider_r2_kohm: "1950.0"
+
+  # Grid-side sense. Separate circuit from the meters, upstream of the
+  # changeover. See the long comment at the sensors themselves.
+  grid_zc_pin: GPIO0
+  grid_adc_pin: GPIO1
+  # One opto pulse per mains cycle -- see the grid_frequency comment.
+  grid_zc_pulses_per_cycle: "1.0"
+  # Rejects the ringing on a slow opto edge without touching a real 20 ms pulse.
+  grid_zc_filter: 2ms
+  # 60 ms of silence is three missed cycles: mains gone, and ~25x faster than
+  # waiting for the next metering frame to notice.
+  grid_zc_timeout: 60ms
+  # Divider transfer, mains Vrms per volt RMS at the ADC pin. The design divider
+  # (2.35 MΩ over 10 kΩ into a 1.65 V bias) puts 230 Vrms at ~1.04 Vrms on the
+  # pin. Calibrate per board against a reference meter; docs/calibration.md.
+  grid_volts_per_adc_volt: "221.0"
+  # Below this the divider is measuring its own noise floor and the honest
+  # answer is zero. See the note on why this is 0.0 V and not UNAVAILABLE.
+  grid_voltage_deadband: "20.0"
+
+packages:
+  base: !include base.yaml
+
+  # Meter A: total house consumption, CT on the load-side incomer.
+  # Meter B: one nominated circuit (geyser on a home install, AC on a business).
+  # Same package, twice, so neither can drift from the other or from the switch
+  # module's meter. The calibration substitutions are passed through rather than
+  # written in, which keeps them overridable from the device file -- per-batch
+  # calibration must not need a package edit.
+  #
+  # Override the PINS through meter_a_uart_* / meter_b_uart_* above, not through
+  # metering.yaml's own bl0940_rx_pin/bl0940_tx_pin: the vars below win over any
+  # substitution of that name, so setting it in a device file would look like it
+  # worked and change nothing.
+  meter_a: !include
+    file: metering.yaml
+    vars:
+      meter_id: meter_a
+      meter_prefix: "Meter A"
+      bl0940_rx_pin: ${meter_a_uart_rx_pin}
+      bl0940_tx_pin: ${meter_a_uart_tx_pin}
+      meter_shunt_mohm: ${meter_shunt_mohm}
+      divider_r1_kohm: ${divider_r1_kohm}
+      divider_r2_kohm: ${divider_r2_kohm}
+
+  meter_b: !include
+    file: metering.yaml
+    vars:
+      meter_id: meter_b
+      meter_prefix: "Meter B"
+      bl0940_rx_pin: ${meter_b_uart_rx_pin}
+      bl0940_tx_pin: ${meter_b_uart_tx_pin}
+      meter_shunt_mohm: ${meter_shunt_mohm}
+      divider_r1_kohm: ${divider_r1_kohm}
+      divider_r2_kohm: ${divider_r2_kohm}
+
+# --- contactor channels K1-K4 ------------------------------------------------
+# Standard assignment is K1 geyser, K2 pump, K3 AC circuit, K4 spare/lighting.
+# Any deviation goes on the enclosure label, because the entity is called
+# Relay1 and the enclosure is what the next electrician reads.
+switch:
+  - platform: gpio
+    id: relay1
+    name: "${ch1_name}"
+    icon: mdi:electric-switch
+    pin: ${k1_pin}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay2
+    name: "${ch2_name}"
+    icon: mdi:electric-switch
+    pin: ${k2_pin}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay3
+    name: "${ch3_name}"
+    icon: mdi:electric-switch
+    pin: ${k3_pin}
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    id: relay4
+    name: "${ch4_name}"
+    icon: mdi:electric-switch
+    pin: ${k4_pin}
+    restore_mode: ALWAYS_OFF
+
+sensor:
+  # --- grid-side sense -----------------------------------------------------
+  #
+  # THIS IS WHY THE DEVICE EXISTS. Both meters sit after the inverter
+  # changeover, so during an outage carried by the inverter they keep reporting
+  # a live house. These two sensors sit BEFORE it. The disagreement -- meters
+  # seeing load while the grid side reads nothing -- is the only signal that
+  # tells the hub the house is on battery. Nothing here decides that; the two
+  # raw measurements are published and the hub draws the conclusion.
+  #
+  # Raw divider, not a sensor entity: this feeds ct_clamp below and never
+  # crosses the API. GPIO1 is ADC1, which keeps working with the radio up;
+  # ADC2 (GPIO5) does not, and this node never sleeps its WiFi.
+  - platform: adc
+    id: grid_adc
+    pin: ${grid_adc_pin}
+    attenuation: 12db
+    # Sampled on demand by ct_clamp; it must not also poll on its own.
+    update_interval: never
+
+  # grid_voltage -- true RMS, computed by the stock ct_clamp component.
+  #
+  # The divider presents mains as an AC swing about a 1.65 V bias, so the
+  # quantity wanted is the RMS of the AC component with the DC bias removed.
+  # That is exactly what ct_clamp does: it high-frequency-samples its source for
+  # sample_duration and returns sqrt(mean(x^2) - mean(x)^2). Using it for a
+  # voltage divider instead of a current clamp is only a units question, hence
+  # the overridden unit and device_class. Doing the same arithmetic in a lambda
+  # would mean a blocking sample loop or a custom component; neither is allowed
+  # and neither would be better.
+  #
+  # 400 ms is 20 mains cycles, so the window is not sensitive to where in the
+  # cycle it starts. The achieved sample rate is whatever loop() manages, not a
+  # guaranteed 4 kHz -- ct_clamp logs it at boot; check it on the bench.
+  #
+  # 0.0 V DURING AN OUTAGE, NOT UNAVAILABLE. Zero volts on the mains side is a
+  # true reading. UNAVAILABLE would claim the sensor failed, which is a
+  # different fault with a different fix, and the hub must be able to tell them
+  # apart. The deadband only stops the divider's own noise floor being reported
+  # as a few volts of phantom mains.
+  - platform: ct_clamp
+    sensor: grid_adc
+    id: grid_voltage
+    name: "Grid Voltage"
+    unit_of_measurement: V
+    device_class: voltage
+    accuracy_decimals: 1
+    sample_duration: 400ms
+    update_interval: 10s
+    filters:
+      - multiply: ${grid_volts_per_adc_volt}
+      - lambda: |-
+          return (x < ${grid_voltage_deadband}) ? 0.0f : x;
+
+  # grid_frequency -- period between opto zero-cross edges.
+  #
+  # UNAVAILABLE WITH NO MAINS, NOT 0.0 Hz. Frequency is a property of a
+  # waveform. With no waveform there is no frequency, and 0.0 Hz is a different
+  # and much stronger claim -- it says "the mains is present and stopped", which
+  # is not a thing. pulse_meter publishes 0 pulses/min when its timeout expires;
+  # the lambda turns that marker into NaN, which is how ESPHome expresses "no
+  # reading" on a sensor, and the hub sees the entity go unavailable.
+  #
+  # pulse_meter, not pulse_counter: pulse_counter divides a count by a fixed
+  # window, so a mains failure decays over that window instead of being visible
+  # at the next missing edge. pulse_meter measures the interval between the last
+  # two edges and has an explicit timeout, which is the honest instrument for
+  # "is there a waveform right now".
+  #
+  # ONE PULSE PER CYCLE. A single PC817 fed through the series resistors with an
+  # antiparallel 1N4007 conducts on one polarity only -- the diode is there to
+  # keep the LED inside its 6 V reverse rating, not to rectify the other half --
+  # so the output is one pulse per mains cycle, 50/s at 50 Hz, and pulses/min
+  # divided by 60 is hertz. A board fitted with back-to-back optos gets two
+  # pulses per cycle and sets the substitution to 2.0; nothing else changes.
+  #
+  # It publishes on every edge, so the throttle_average is what keeps 50
+  # messages a second off the API. It is placed after the lambda on purpose: a
+  # window containing any real edges reports their mean, and only a window with
+  # nothing but the timeout marker in it reports unavailable.
+  - platform: pulse_meter
+    pin: ${grid_zc_pin}
+    id: grid_frequency
+    name: "Grid Frequency"
+    unit_of_measurement: Hz
+    device_class: frequency
+    accuracy_decimals: 2
+    icon: mdi:sine-wave
+    internal_filter: ${grid_zc_filter}
+    internal_filter_mode: EDGE
+    timeout: ${grid_zc_timeout}
+    filters:
+      - lambda: |-
+          if (x <= 0.0f) return NAN;
+          return x / (60.0f * ${grid_zc_pulses_per_cycle});
+      - throttle_average: 5s

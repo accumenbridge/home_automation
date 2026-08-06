@@ -1,0 +1,363 @@
+# Gate node -- boom barrier, safety beam, inductive loop and an RFID reader.
+#
+# WHAT THIS NODE IS NOT ALLOWED TO DECIDE.
+#
+# It does not decide whether a tag is authorised. It reads a UID, publishes it,
+# and stops. A whitelist on the pillar is a whitelist that keeps admitting a
+# cloned fob while the node is offline, and revoking one would mean a site visit
+# per gate. The list lives in the hub; the cost is that with the hub down nobody
+# gets in on a tag and the guard lifts the arm by hand -- a failure everyone can
+# see, rather than one nobody can.
+#
+# WHAT IT MUST DECIDE, ON ITS OWN, WITH NO NETWORK.
+#
+# A beam broken while the arm is coming down stops the close and sends the arm
+# back up. That is the one reflex here, and it is on the chip because a boom arm
+# is the only load in this product that can put steel through a windscreen. Every
+# millisecond spent waiting for a hub is travel the arm makes towards whatever
+# broke the beam.
+#
+# THE BARRIER MOTOR IS NEVER WIRED TO THIS BOARD. The two relays below are dry
+# contacts into the OPEN and CLOSE terminals of the site's existing barrier
+# controller, exactly as a wall button would be. The controller keeps its own
+# limits, its own obstruction logic and its own safety certification. Both are
+# monostable and ALWAYS_OFF: the coils drop out with the supply, so a power cut
+# leaves both inputs released rather than latched into a command.
+#
+# THE PHOTOCELL IS WIRED TO ITS NORMALLY-CLOSED CONTACT (see the pin table
+# below). A cut cable, a lost beam supply or a failed emitter then presents as
+# BLOCKED and the barrier refuses to close. Wire it normally-open and the same
+# three faults present as "clear" and the arm closes on whatever is under it.
+#
+# PIN BUDGET, AND WHERE IT DIVERGES FROM docs/wiring-and-pinmap.md §8.
+#
+# That table assumes a 5 V Wiegand reader on GPIO0/GPIO1 (two pins). This build
+# uses an SPI reader instead, which costs four: CLK, MOSI, MISO and CS. The
+# ESP32-C3 has eight unencumbered pins (0, 1, 3, 4, 5, 6, 7, 10) and this node
+# needs ten signals, so two have to come from somewhere.
+#
+# They come from GPIO20/21. base.yaml already moves the log console to USB CDC
+# (`logger: hardware_uart: USB_SERIAL_JTAG`) on every node, so UART0 is free
+# here for the same reason it is free on the DB module. Giving up two console
+# test-pads inside a sealed pillar box costs diagnostics nobody can reach
+# anyway; giving up the two limit switches instead would cost the node its only
+# means of knowing where the arm actually is, which is the thing `barrier_state`
+# is for. The pads lose.
+#
+#   GPIO21  SPI CLK      ROM UART0 TX. The ROM bootloader drives this pin for
+#                        ~200 ms after every reset. Harmless only because CS
+#                        (GPIO7) carries a 10 kΩ pull-up to 3V3 and the reader
+#                        is therefore deselected until firmware runs. That
+#                        pull-up is mandatory, not advisory.
+#   GPIO20  SPI MOSI     ROM UART0 RX -- an input at boot, so no contention.
+#   GPIO1   SPI MISO
+#   GPIO7   RFID CS      10 kΩ pull-up to 3V3. See above.
+#   GPIO3   OPEN relay   dry contact -> controller OPEN input, pulsed
+#   GPIO4   CLOSE relay  dry contact -> controller CLOSE input, pulsed
+#   GPIO5   loop detector      contact to GND, 10 kΩ pull-up
+#   GPIO6   photocell          NC contact to GND, 10 kΩ pull-up
+#   GPIO0   limit: fully open  contact to GND, 10 kΩ pull-up
+#   GPIO10  limit: fully closed contact to GND, 10 kΩ pull-up
+#
+# GPIO2 stays unconnected with its pull-up, GPIO8 is the status LED, GPIO9 is
+# BOOT, GPIO18/19 are USB. Nothing is left over.
+#
+# READER CHOICE: rc522_spi, not pn532_spi. Both ship in ESPHome 2026.6.5 and
+# both cost the same four SPI pins. The RC522 wins on three field arguments:
+# it is natively 3V3 so nothing on the bus needs level shifting; it has no mode
+# jumper to be left in the wrong position inside a pillar the installer will not
+# open again; and its `on_tag` hands the UID over as a plain string, where
+# pn532_spi pulls in the whole `nfc` stack to deliver NDEF this node has no use
+# for. The node wants a UID and nothing else, so it buys a reader that does
+# nothing else.
+
+substitutions:
+  device_type: gate
+
+  # Dry-contact pulse into the barrier controller. Long enough for the
+  # controller's own input debounce, short enough that a stuck action cannot
+  # look like a held button.
+  barrier_pulse: 500ms
+
+  # "Today" in tag_reads_today is the site's day, not UTC's. A counter that
+  # rolls at 05:30 local would be read as a fault by the first guard who noticed.
+  site_timezone: Asia/Kolkata
+
+  spi_clk_pin: GPIO21
+  spi_mosi_pin: GPIO20
+  spi_miso_pin: GPIO1
+  rfid_cs_pin: GPIO7
+  barrier_open_pin: GPIO3
+  barrier_close_pin: GPIO4
+  loop_detector_pin: GPIO5
+  photocell_pin: GPIO6
+  limit_open_pin: GPIO0
+  limit_closed_pin: GPIO10
+
+packages:
+  base: !include base.yaml
+
+esphome:
+  on_boot:
+    # After every component has come up, so the limit switches have published
+    # and the text sensor exists to publish into. A barrier caught mid-travel by
+    # a power cut comes back with neither limit made, and this is what says so
+    # instead of guessing an end.
+    - priority: -100.0
+      then:
+        - script.execute: publish_barrier_state
+
+globals:
+  # +1 travelling up, -1 travelling down, 0 stationary or unknown.
+  #
+  # NOT restored. The arm's position is mechanical and survives a power cut; the
+  # controller's memory of what it was doing does not. Restoring a stale
+  # direction would let the node report "closing" about an arm that has been
+  # motionless for six hours.
+  - id: barrier_dir
+    type: int
+    restore_value: false
+    initial_value: "0"
+
+  # Tag reads since local midnight. RAM only, for the same reason last_tag is
+  # RAM only: a count restored across a reboot describes a day the node did not
+  # witness.
+  - id: tag_reads
+    type: int
+    restore_value: false
+    initial_value: "0"
+
+time:
+  # SNTP rather than the hub's clock. The whole point of the node is that it
+  # keeps working with the hub down, and a counter that only rolls when the hub
+  # is up would be one more thing that silently depends on it.
+  - platform: sntp
+    id: gate_time
+    timezone: ${site_timezone}
+    on_time:
+      - seconds: 0
+        minutes: 0
+        hours: 0
+        then:
+          - lambda: "id(tag_reads) = 0;"
+          - component.update: tag_reads_today
+
+spi:
+  - id: gate_spi
+    clk_pin: ${spi_clk_pin}
+    mosi_pin: ${spi_mosi_pin}
+    miso_pin: ${spi_miso_pin}
+
+rc522_spi:
+  - id: gate_reader
+    cs_pin: ${rfid_cs_pin}
+    # A fob is held against a pillar reader for well under a second on the way
+    # past. The stock 1 s poll drops those taps, and a tap that has to be
+    # repeated is how a resident learns to stop trusting the gate.
+    update_interval: 250ms
+    on_tag:
+      then:
+        # Verbatim. A node that normalised case or stripped separators would
+        # make the hub's whitelist agree with the reader only by coincidence.
+        - text_sensor.template.publish:
+            id: last_tag
+            state: !lambda "return x;"
+        - lambda: "id(tag_reads) += 1;"
+        - component.update: tag_reads_today
+
+output:
+  - platform: gpio
+    id: relay_open
+    pin: ${barrier_open_pin}
+  - platform: gpio
+    id: relay_close
+    pin: ${barrier_close_pin}
+
+script:
+  # One place that decides what the arm is doing, called from every edge that
+  # could change the answer. Driven by events rather than polled, because a
+  # template text_sensor republishes on every poll whether or not the value
+  # moved, and six seconds of travel does not justify five messages a second.
+  - id: publish_barrier_state
+    then:
+      - text_sensor.template.publish:
+          id: barrier_state
+          state: !lambda |-
+            // A made limit switch outranks the commanded direction: it is a
+            // reading, and the direction is only a belief about a controller
+            // this node does not own.
+            if (id(limit_open).state) return "open";
+            if (id(limit_closed).state) return "closed";
+            if (id(barrier_dir) > 0) return "opening";
+            if (id(barrier_dir) < 0) return "closing";
+            // Neither limit made and nothing moving: the arm is stopped at
+            // forty-five degrees. "closed" would tell the hub the gateway is
+            // secure when there is a gap under the arm; "open" would tell it
+            // the gateway is clear when the arm is across it. Both are worse
+            // than admitting it.
+            return "unknown";
+
+switch:
+  # These two entities are the dry contacts, not the arm. They are ON for the
+  # length of the pulse and OFF the rest of the time, because that is what the
+  # relay does. What the arm is doing is barrier_state, which is built from
+  # limit switches.
+  - platform: template
+    id: barrier_open
+    name: "Barrier Open"
+    icon: mdi:boom-gate-up
+    optimistic: false
+    # Fail-open, non-latching, no restore. Coming back from an outage with a
+    # command still asserted into a barrier controller is exactly the failure
+    # the latching relays on the switch module are forbidden here.
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      # Release the other contact first -- and this also stops a close pulse
+      # that is still in its delay, which is what makes the photocell abort
+      # safe. Two contacts closed at once presents the controller with OPEN and
+      # CLOSE together and its behaviour then is its own business, not ours.
+      - switch.turn_off: barrier_close
+      - switch.template.publish: {id: barrier_open, state: true}
+      - lambda: "id(barrier_dir) = 1;"
+      - script.execute: publish_barrier_state
+      - output.turn_on: relay_open
+      - delay: ${barrier_pulse}
+      - output.turn_off: relay_open
+      - switch.template.publish: {id: barrier_open, state: false}
+    turn_off_action:
+      - output.turn_off: relay_open
+      - switch.template.publish: {id: barrier_open, state: false}
+
+  - platform: template
+    id: barrier_close
+    name: "Barrier Close"
+    icon: mdi:boom-gate-down
+    optimistic: false
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      - switch.turn_off: barrier_open
+      # The command is ACCEPTED before the beam is consulted. A hub told
+      # "refused" and a hub told nothing look identical from the far side of a
+      # dropped connection, so the refusal is not reported as a rejected
+      # command -- it is reported as barrier_state never becoming "closing".
+      - switch.template.publish: {id: barrier_close, state: true}
+      - if:
+          condition:
+            binary_sensor.is_on: photocell
+          then:
+            # Beam blocked at rest. The contact never makes; the arm never
+            # moves. Nothing is pulsed towards the obstruction.
+            - switch.template.publish: {id: barrier_close, state: false}
+          else:
+            - lambda: "id(barrier_dir) = -1;"
+            - script.execute: publish_barrier_state
+            - output.turn_on: relay_close
+            - delay: ${barrier_pulse}
+            - output.turn_off: relay_close
+            - switch.template.publish: {id: barrier_close, state: false}
+    turn_off_action:
+      - output.turn_off: relay_close
+      - switch.template.publish: {id: barrier_close, state: false}
+
+binary_sensor:
+  - platform: gpio
+    id: loop_detector
+    name: "Loop Detector"
+    device_class: occupancy
+    pin:
+      number: ${loop_detector_pin}
+      mode: {input: true, pullup: true}
+      # Detector output pulls to GND when a vehicle is over the loop.
+      inverted: true
+    filters: [delayed_on_off: 50ms]
+
+  - platform: gpio
+    id: photocell
+    name: "Photocell"
+    # `safety` is the device class for a beam whose ASSERTED state means
+    # "something is in the way".
+    device_class: safety
+    pin:
+      number: ${photocell_pin}
+      mode: {input: true, pullup: true}
+      # NOT inverted, and that is the whole safety argument. The beam's
+      # normally-closed contact holds this pin at GND while the gateway is
+      # clear. Break the beam, cut the cable or lose the beam's supply and the
+      # pull-up takes the pin high -- which reads as BLOCKED.
+    filters:
+      # Asymmetric on purpose. Blocked is published on the edge, with no delay,
+      # because the arm is moving. Clear has to hold for 300 ms before it is
+      # believed, so a flickering beam cannot hand the barrier a momentary
+      # all-clear it can start closing on.
+      - delayed_off: 300ms
+    on_press:
+      - if:
+          condition:
+            lambda: "return id(barrier_dir) < 0;"
+          then:
+            # Stop and reverse. No debounce, no confirmation, no hub. Turning
+            # barrier_open on releases the close contact, pulses OPEN into the
+            # controller and republishes the state, in that order.
+            - switch.turn_on: barrier_open
+
+  # The two limit switches carry no `name:`, which is what makes ESPHome mark
+  # them internal: they never reach the API. They are not entities the hub has
+  # any use for -- their whole content is already in barrier_state, and
+  # publishing them separately would invite somebody to build a second, worse
+  # barrier_state in the hub.
+  - platform: gpio
+    id: limit_open
+    pin:
+      number: ${limit_open_pin}
+      mode: {input: true, pullup: true}
+      inverted: true
+    filters: [delayed_on_off: 20ms]
+    on_state:
+      - lambda: |-
+          // A made limit means the arm has arrived and the controller has
+          // stopped; anything we believed about direction is now stale.
+          if (x) id(barrier_dir) = 0;
+      - script.execute: publish_barrier_state
+
+  - platform: gpio
+    id: limit_closed
+    pin:
+      number: ${limit_closed_pin}
+      mode: {input: true, pullup: true}
+      inverted: true
+    filters: [delayed_on_off: 20ms]
+    on_state:
+      - lambda: |-
+          if (x) id(barrier_dir) = 0;
+      - script.execute: publish_barrier_state
+
+text_sensor:
+  - platform: template
+    id: last_tag
+    name: "Last Tag"
+    icon: mdi:nfc-variant
+    # Never polled and never published at boot. A text_sensor that has not
+    # published has no state at all, which is the honest report: republishing a
+    # UID read before the reset would hand the hub a stale credential that looks
+    # exactly like a fresh one.
+    update_interval: never
+
+  - platform: template
+    id: barrier_state
+    name: "Barrier State"
+    icon: mdi:boom-gate
+    # Published by publish_barrier_state on every edge that can change it.
+    update_interval: never
+
+sensor:
+  - platform: template
+    id: tag_reads_today
+    name: "Tag Reads Today"
+    icon: mdi:counter
+    accuracy_decimals: 0
+    # Resets to zero at local midnight, which is what total_increasing
+    # describes. Raw count only -- who the tags belonged to and whether any of
+    # them should have been let in is the hub's problem.
+    state_class: total_increasing
+    update_interval: never
+    lambda: "return (float) id(tag_reads);"

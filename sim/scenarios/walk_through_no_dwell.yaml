@@ -57,12 +57,16 @@ assertions:
       the person crossing it and not by something already standing in the beam.
 
   - at: "21:01"
-    entity: presence_bed1.mmwave_target_count
+    entity: presence_bed1.mmwave_detection_distance
     state: 0
     because: >-
-      Zero targets, stated as a number rather than inferred from presence being
-      off. A dwell rule counts targets over time, so the count has to be
-      trustworthy at both ends of the crossing.
+      No resolved target, stated as a number rather than inferred from presence
+      being off. A dwell rule integrates over time, so both ends of the crossing
+      have to be trustworthy. It is a range and not a count because an LD2410 is
+      a single-target module and publishes no count -- ``target_count`` belongs
+      to the LD2450, which does not publish the still/moving energies the hub's
+      rules are written against. The module's no-target frame puts a uint16 zero
+      in this field, which is what an empty room looks like on the wire.
 
   # --- the transit: both sensors, correctly, say yes -------------------------
   - at: "21:02:01"
@@ -83,13 +87,16 @@ assertions:
       the hardware can produce, and it still must not switch anything on.
 
   - at: "21:02:01"
-    entity: presence_bed1.mmwave_distance
+    entity: presence_bed1.mmwave_moving_distance
+    min: 20.0
     max: 420.0
     because: >-
       Inside the room's 420 cm depth, so there is no argument that this is
       bed2 bleeding through. The strong case and the weak case have to be told
       apart by the same data, or a dwell rule would simply be a slower way of
-      making the bleed-through mistake.
+      making the bleed-through mistake. She is crossing the room, so the moving
+      range is the one that has her; the lower bound stops a no-target zero from
+      passing as "inside the room".
 
   # --- and out again ---------------------------------------------------------
   - at: "21:02:05"
@@ -102,12 +109,13 @@ assertions:
       accumulate dwell time and the rule would fire anyway.
 
   - at: "21:02:05"
-    entity: presence_bed1.mmwave_distance
-    unavailable: true
+    entity: presence_bed1.mmwave_detection_distance
+    state: 0
     because: >-
-      No target, so no range. Reporting the last known distance would leave a
-      stale number that looks exactly like a person standing motionless where
-      she used to be.
+      No target, so the range field drops to the module's no-target zero.
+      Holding the last known distance would leave a stale number that looks
+      exactly like a person standing motionless where she used to be, and a
+      dwell rule reading it would keep accruing time for somebody who has left.
 
   - at: "21:02:05"
     entity: presence_bed1.pir
@@ -145,12 +153,12 @@ assertions:
       it never resolves.
 
   - at: "21:05"
-    entity: presence_bed1.mmwave_target_count
+    entity: presence_bed1.mmwave_detection_distance
     state: 0
     because: >-
-      Back to zero targets, matching the state before the crossing. The room the
-      run ends in is the room it started in, which is what makes the four
-      seconds in between an isolated event rather than a state change.
+      Back to the no-target zero, matching the state before the crossing. The
+      room the run ends in is the room it started in, which is what makes the
+      four seconds in between an isolated event rather than a state change.
 
   - at: "21:05"
     world: "people.amma.room"

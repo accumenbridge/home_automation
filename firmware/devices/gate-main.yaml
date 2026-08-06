@@ -1,0 +1,12 @@
+# Society main gate -- boom barrier, safety beam, loop detector, RFID pillar.
+#
+# ESP32-C3-MINI-1U with an external antenna: a gate pillar is concrete and far
+# from the AP (docs/wiring-and-pinmap.md §1.4). Fit the pillar earth rod and the
+# gas-discharge protection on the loop and reader lines before energising -- a
+# gate pillar is the most lightning-exposed point on most Kerala sites.
+substitutions:
+  device_name: veyviz-gate-main
+  friendly_name: Main Gate
+
+packages:
+  gate: !include ../packages/gate.yaml

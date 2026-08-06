@@ -1,0 +1,20 @@
+# Main distribution board unit.
+#
+# Fed from a dedicated 6 A MCB on the INVERTER-BACKED rail, downstream of the
+# main RCCB. That is what lets the platform say "the power is out at your house"
+# rather than "the device is offline" -- the node has to survive the outage it
+# is reporting. Both CTs, the voltage tap and the grid-side divider must all sit
+# on the same phase; the phase letter goes on the enclosure label.
+#
+# ESP32-C3-MINI-1U with an external antenna mounted OUTSIDE the DB enclosure. A
+# metal DB is a Faraday cage and a PCB antenna inside one loses 15-25 dB.
+substitutions:
+  device_name: veyviz-db-main
+  friendly_name: Distribution Board
+  ch1_name: Relay1
+  ch2_name: Relay2
+  ch3_name: Relay3
+  ch4_name: Relay4
+
+packages:
+  db_module: !include ../packages/db_module.yaml

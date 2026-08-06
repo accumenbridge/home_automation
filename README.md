@@ -29,10 +29,13 @@ No hardware is required to run any of it. `make sim` is the specification execut
 sim/            the simulator: clock, native API, virtual devices, world physics
   scenarios/    the specification — one YAML story per behaviour that must hold
   tests/        unit tests for every module
-tools/          developer tooling (the wall-clock/determinism linter)
+tools/          developer tooling: the wall-clock/determinism linter, the
+                mutation check, the firmware validator, the firmware-vs-simulator
+                entity diff, and the flasher
 docs/           architecture, simulation guide, field runbook, install survey,
                 wiring and pinmap, tariff notes, calibration, ESPHome fidelity audit
-firmware/       ESPHome node configuration                      (Phase 2)
+firmware/       ESPHome node configuration: packages/ is the shared config,
+                devices/ is one file per installed node
 hub/            on-site automation                              (Phase 3)
 cloud/          remote access, alerting, fleet telemetry        (Phase 4)
 app/            phone client                                    (Phase 5)
@@ -56,10 +59,26 @@ Then:
 ```bash
 make lint                                     # byte-compile + the wall-clock ban
 make coverage                                 # unit suite with the coverage floor
+make mutation                                 # prove the safety scenarios can fail
 make check                                    # everything CI runs
 python -m sim.runner --list                   # what scenarios exist
 python -m sim.runner --scenario tank_overflow_prevention -v
 ```
+
+The firmware needs one more thing installed — ESPHome, in its own venv, because the
+simulator must stay runnable without a compiler toolchain:
+
+```bash
+make firmware-toolchain                       # .venv-esphome, pinned ESPHome
+make lint-firmware                            # every device config validates
+make entity-diff                              # firmware entity names == the simulator's
+make flash DEVICE=sw-living                   # build and flash one named board
+```
+
+`make entity-diff` is the acceptance test for the firmware phase. ESPHome has no
+`object_id:` key, so an entity's name *is* its wire identity — and every hub rule is
+written against the simulator's names. If the two sets ever differ, the firmware is
+right and the simulator is what changes.
 
 Or in a container, with nothing installed locally:
 

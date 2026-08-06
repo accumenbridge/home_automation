@@ -34,7 +34,7 @@ statements about the same measurement and cannot be more certain than it is.
 
 from __future__ import annotations
 
-import statistics
+import math
 from collections import deque
 from datetime import date
 from enum import Enum
@@ -64,6 +64,8 @@ __all__ = [
     "JSN_SR04T_MAX_CM",
     "MEDIAN_WINDOW",
     "SENSOR_FAULT_MODES",
+    "SUMP_FLOAT_DEBOUNCE_S",
+    "RUNTIME_PUBLISH_S",
 ]
 
 #: JSN-SR04T specified measuring range, centimetres.  Below the minimum the
@@ -85,6 +87,19 @@ DEFAULT_FAULT_DISTANCE_CM = 999.0
 #: Fault modes :meth:`VirtualUtilityNode.inject_sensor_fault` understands.
 SENSOR_FAULT_MODES = ("out_of_range", "stuck", "disconnect")
 
+#: ``delayed_on_off: 1s`` on the sump float, from the firmware.  A float switch
+#: in a sump chatters on every ripple, so neither edge is believed until it has
+#: held for a second.  It is a second of protection the hardware does not give,
+#: and a simulator that reacted instantly would be claiming one it does.
+SUMP_FLOAT_DEBOUNCE_S = 1.0
+
+#: ``update_interval: 60s`` on the duty_time platform.  It publishes on every
+#: edge of the sensor it is counting, plus once per interval while that sensor
+#: is on -- not once per tick, which is what an earlier version of this file
+#: did and which would have had a scenario counting state messages off by two
+#: orders of magnitude.
+RUNTIME_PUBLISH_S = 60.0
+
 
 class PumpLockout(str, Enum):
     """Why the contactor is being held open against a live command."""
@@ -104,8 +119,9 @@ class VirtualUtilityNode(VirtualDevice):
 
     Entities: ``tank_distance`` (cm) and ``tank_level`` (%) (sensor); ``pump``
     (switch, commanded intent); ``pump_running`` (binary_sensor, the contactor's
-    aux contact); ``tank_full`` and ``tank_empty`` (binary_sensor);
-    ``pump_runtime_today`` (sensor, s); ``pump_lockout`` (text_sensor,
+    aux contact); ``sump_float`` (binary_sensor, the source float switch);
+    ``tank_full`` and ``tank_empty`` (binary_sensor); ``pump_runtime_today``
+    (sensor, s); ``pump_lockout`` (text_sensor,
     ``none`` | ``dry_run`` | ``overflow``).
 
     Config keys (from the house YAML ``devices:`` block):
@@ -142,18 +158,22 @@ class VirtualUtilityNode(VirtualDevice):
     def build_entities(self) -> None:
         self._read_config()
 
+        # Icons are the ones the real platforms carry, so this device's
+        # descriptor matches the compiled firmware field for field.
         self.distance_entity = self._sensor(
             "tank_distance",
             "Tank Distance",
             unit_of_measurement="cm",
             device_class="distance",
             accuracy_decimals=1,
+            icon="mdi:altimeter",
         )
         self.level_entity = self._sensor(
             "tank_level",
             "Tank Level",
             unit_of_measurement="%",
             accuracy_decimals=1,
+            icon="mdi:water-percent",
         )
         self.runtime_entity = add_sensor(
             self.api,
@@ -165,6 +185,7 @@ class VirtualUtilityNode(VirtualDevice):
             # ``total_increasing`` exists to describe.
             state_class="total_increasing",
             accuracy_decimals=0,
+            icon="mdi:timer-play-outline",
         )
         # Not assumed: this entity reports the command the node is holding,
         # which the node knows exactly.  Whether the motor turned is a
@@ -175,8 +196,19 @@ class VirtualUtilityNode(VirtualDevice):
         self.pump_running_entity = self._binary(
             "pump_running", "Pump Running", "running"
         )
-        self.tank_full_entity = self._binary("tank_full", "Tank Full", None)
-        self.tank_empty_entity = self._binary("tank_empty", "Tank Empty", "problem")
+        self.tank_full_entity = self._binary(
+            "tank_full", "Tank Full", None, icon="mdi:cup-water"
+        )
+        self.tank_empty_entity = self._binary(
+            "tank_empty", "Tank Empty", "problem", icon="mdi:cup-outline"
+        )
+        # The sump float, published raw. Without it the hub learns there is no
+        # source water only by commanding the pump and reading "dry_run" back
+        # off pump_lockout -- it can never decide *not* to ask. A float switch is
+        # measurement, and rule 2 says measurement goes on the API.
+        self.sump_float_entity = self._binary(
+            "sump_float", "Sump Float", "moisture"
+        )
         self.lockout_entity = add_text_sensor(
             self.api,
             "pump_lockout",
@@ -193,7 +225,19 @@ class VirtualUtilityNode(VirtualDevice):
         self._runtime_s = 0.0
         self._runtime_day: Optional[date] = None
 
-        #: Raw transducer samples, newest last.
+        #: Debounced sump float, and the raw reading it is chasing.  ``None``
+        #: until the first sample, which is what a node that has not read the
+        #: pin yet actually knows.
+        self._float_state: Optional[bool] = None
+        self._float_raw: Optional[bool] = None
+        self._float_raw_since: float = 0.0
+        #: Monotonic time ``pump_runtime_today`` last reached the API.
+        self._runtime_published_at: Optional[float] = None
+
+        #: Raw transducer samples, newest last.  A sample the module could not
+        #: give is kept as a NaN rather than dropped: ESPHome's median filter
+        #: keeps the slot and ignores the value, so one dropout in five is
+        #: invisible and five in a row is what it takes to go quiet.
         self._window: Deque[float] = deque(maxlen=MEDIAN_WINDOW)
         #: Spurious readings queued by :meth:`inject_echo_spike`, one per sample.
         self._spikes: Deque[float] = deque()
@@ -268,9 +312,9 @@ class VirtualUtilityNode(VirtualDevice):
         return add_sensor(self.api, object_id, name, **kwargs)
 
     def _binary(
-        self, object_id: str, name: str, device_class: Optional[str]
+        self, object_id: str, name: str, device_class: Optional[str], **kwargs: Any
     ) -> Entity:
-        return add_binary_sensor(self.api, object_id, name, device_class)
+        return add_binary_sensor(self.api, object_id, name, device_class, **kwargs)
 
     # ------------------------------------------------------------------ readings
 
@@ -361,20 +405,32 @@ class VirtualUtilityNode(VirtualDevice):
         return value
 
     def _sample_ultrasonic(self) -> None:
-        """Take a sample, filter it, and publish what survives."""
+        """Take a sample, filter it, and publish what survives.
+
+        A single dropout is *invisible* here, and that is not leniency -- it is
+        what ``components/sensor/filter.cpp`` does.
+        ``SortedWindowFilter::get_window_values_`` drops NaN samples out of the
+        window rather than propagating them, and ``MedianFilter::compute_result``
+        returns NAN only when every slot is NaN.  So on real hardware it takes
+        five consecutive bad samples -- 25 s at the firmware's 5 s poll -- before
+        ``tank_distance`` goes quiet.  An earlier version of this method cleared
+        the window and went unavailable on the first missed echo, which would
+        have had Phase 3 written against a staleness signal three seconds earlier
+        than the one it will get.
+        """
         raw = self._read_raw_cm()
         if raw is None:
-            # No echo at all.  There is nothing to filter and nothing to say.
-            self._window.clear()
-            self._publish_unavailable()
-            return
+            # No echo. The slot is kept and marked bad; the filter decides
+            # whether that is enough to stop reporting.
+            raw = math.nan
 
         self._window.append(raw)
-        # ``median_low`` rather than ``median``: with an even window the latter
-        # averages the two middle samples and hands back a distance the
-        # transducer never returned.  Inventing a reading is exactly what rule 3
-        # forbids, even when the invention is plausible.
-        filtered = statistics.median_low(sorted(self._window))
+        filtered = _esphome_median(self._window)
+        if filtered is None:
+            # Every slot in the window is a dropout.  Only now is there nothing
+            # left to say.
+            self._publish_unavailable()
+            return
 
         if not JSN_SR04T_MIN_CM <= filtered <= JSN_SR04T_MAX_CM:
             # Outside the part's specified band the register holds a timeout or
@@ -434,10 +490,41 @@ class VirtualUtilityNode(VirtualDevice):
         self.pump_entity.publish(on)
         self._apply_interlocks()
 
-    def _source_available(self) -> bool:
-        """Sump float switch, wired to a GPIO on this node."""
+    def _float_raw_reading(self) -> bool:
+        """The pin, before the debounce filter."""
         tank = getattr(self.world, "tank", None)
         return True if tank is None else bool(tank.source_available)
+
+    def _sample_sump_float(self) -> bool:
+        """Run the ``delayed_on_off: 1s`` filter and publish what it believes.
+
+        Returns:
+            Whether the debounced float says there is water to lift.
+        """
+        raw = self._float_raw_reading()
+        now = self.clock.monotonic()
+        if raw != self._float_raw:
+            self._float_raw = raw
+            self._float_raw_since = now
+        if (
+            self._float_state is None
+            or (raw != self._float_state
+                and now - self._float_raw_since >= SUMP_FLOAT_DEBOUNCE_S - 1e-9)
+        ):
+            self._float_state = raw
+            self.sump_float_entity.publish(raw)
+        return bool(self._float_state)
+
+    def _source_available(self) -> bool:
+        """What the *debounced* float switch says.
+
+        The interlock reads the filtered entity, exactly as the firmware's
+        interlock script reads ``id(sump_float).state`` -- which is the value
+        after ``delayed_on_off``, not the pin.
+        """
+        if self._float_state is None:
+            return self._float_raw_reading()
+        return bool(self._float_state)
 
     def _apply_interlocks(self) -> None:
         """Decide whether the contactor may close, and drive it.
@@ -500,10 +587,15 @@ class VirtualUtilityNode(VirtualDevice):
         self._lockout = PumpLockout.NONE
         self._window.clear()
         self._runtime_day = self.clock.now.date()
+        # No history to debounce against on a fresh boot: the first read of the
+        # pin is adopted outright, and the filter starts from there.
+        self._float_state = None
+        self._float_raw = None
+        self._sample_sump_float()
 
         self.pump_entity.publish(False)
         self.lockout_entity.publish(PumpLockout.NONE.value)
-        self.runtime_entity.publish(round(self._runtime_s, 0))
+        self._publish_runtime(force=True)
         # A real node publishes its first readings within a second of coming up;
         # leaving them unavailable until the first tick would make a scenario
         # asserting on a fresh boot read a state the hardware never has.
@@ -517,9 +609,36 @@ class VirtualUtilityNode(VirtualDevice):
             self._runtime_s += dt
         self._roll_day()
 
+        was_running = self._contactor.physical_state
+        self._sample_sump_float()
         self._sample_ultrasonic()
         self._apply_interlocks()
-        self.runtime_entity.publish(round(self._runtime_s, 0))
+        # duty_time publishes on every edge of the sensor it counts, plus once
+        # per update_interval while that sensor is on.
+        self._publish_runtime(force=self._contactor.physical_state != was_running)
+
+    def _publish_runtime(self, *, force: bool = False) -> None:
+        """Push the counter at the duty_time platform's cadence, not every tick.
+
+        Args:
+            force: an edge of ``pump_running`` happened, so publish now whatever
+                the poll timer says.
+        """
+        now = self.clock.monotonic()
+        if self._runtime_published_at is None:
+            self._runtime_published_at = now
+            self.runtime_entity.publish(round(self._runtime_s, 0))
+            return
+        if now - self._runtime_published_at >= RUNTIME_PUBLISH_S - 1e-9:
+            # The platform's own poll, which runs off a timer started at setup
+            # and is not restarted by an edge publish.
+            self._runtime_published_at = now
+            self.runtime_entity.publish(round(self._runtime_s, 0))
+            return
+        if force:
+            # An edge of pump_running. Published out of turn without disturbing
+            # the poll, exactly as duty_time's on_state trigger does.
+            self.runtime_entity.publish(round(self._runtime_s, 0))
 
     def _roll_day(self) -> None:
         today = self.clock.now.date()
@@ -539,3 +658,30 @@ class VirtualUtilityNode(VirtualDevice):
             f"pump={'on' if self._pump_intent else 'off'} "
             f"running={self.pump_running} lockout={self._lockout.value}>"
         )
+
+
+def _esphome_median(window: "Deque[float]") -> Optional[float]:
+    """The median ESPHome's ``median:`` filter would compute over ``window``.
+
+    Transcribed from ``components/sensor/filter.cpp`` rather than reached for in
+    ``statistics``, because the two disagree in a way that matters.  NaN slots
+    are dropped, not propagated; and with an even number of survivors ESPHome
+    averages the two middle samples, handing back a distance the transducer
+    never returned.  This simulator used ``statistics.median_low`` to avoid
+    exactly that invention -- but the firmware is the source of truth, and a
+    simulator that filtered *better* than the hardware would hide a real
+    artefact instead of surfacing it.
+
+    Args:
+        window: the sample window, newest last, NaN where the module was silent.
+
+    Returns:
+        The filtered value, or ``None`` if every slot in the window is bad.
+    """
+    values = sorted(v for v in window if not math.isnan(v))
+    if not values:
+        return None
+    middle = len(values) // 2
+    if len(values) % 2:
+        return values[middle]
+    return (values[middle - 1] + values[middle]) / 2.0

@@ -1,0 +1,324 @@
+# Utility-room node: overhead tank level, and the borewell pump contactor.
+#
+# THE PUMP CONTACTOR IS FAIL-OPEN AND NON-LATCHING, AND THAT IS NOT NEGOTIABLE.
+# It is an ordinary coil contactor on a plain GPIO with restore_mode ALWAYS_OFF
+# (see the `pump` switch below). A latching contactor would survive an outage
+# energised, which on a borewell means the motor restarts unattended the instant
+# the mains returns -- possibly into a dry sump, possibly into a full tank, and
+# always with nobody in the room. The switch4 module's latching argument is
+# about standby power in a sealed wall box; none of it applies here.
+#
+# THE INTERLOCKS ARE A SAFETY NET, NOT THE CONTROL POLICY.
+# Deciding *when* to run the pump -- off-peak, ahead of a forecast outage, on a
+# tank curve -- is hub work. Changing that answer must not mean reflashing a
+# node bolted next to a distribution board. What lives on this chip is only the
+# refusal to burn the pump out or flood the terrace when the hub is wrong,
+# asleep, or unreachable:
+#
+#   dry-run  -- the sump float says there is nothing to lift. Running on air
+#               wrecks the seal and then the winding, in minutes, silently.
+#   overflow -- the tank is at or above its full mark. Continuing spills clean
+#               water down the outside of the building until somebody notices.
+#
+# `pump` ACCEPTS THE COMMAND; THE INTERLOCK IS WHAT REFUSES.
+# This reads like a bug the first time and it is deliberate. `pump` carries the
+# commanded intent and `pump_running` carries the contactor's aux contact. In a
+# lockout the two disagree, and that disagreement is the only observable that
+# separates "the hub never asked" from "the hub asked and the node refused".
+# A switch that rejected the command outright would leave the interlock
+# untestable -- the overflow test would pass with the interlock deleted, because
+# nothing would ever have reached it.
+#
+# ULTRASONIC: WHY trigger/echo AND NOT THE UART PART.
+# ESPHome ships two ways to read a JSN-SR04T. `jsn_sr04t` talks to the module's
+# serial mode; `ultrasonic` does the classic trigger/echo timing. We use
+# `ultrasonic`, for one reason that outranks the rest: read
+# components/jsn_sr04t/jsn_sr04t.cpp -- on a bad checksum, on no reply at all,
+# or on any reading under 250 mm it logs a warning and *publishes nothing*. The
+# entity then holds its last good value forever, so a transducer that has fallen
+# out of the tank lid reads as a perfectly plausible water level. `ultrasonic`
+# publishes NAN on both of its timeouts, which is the honest answer and the one
+# the range filter below extends to the rest of the out-of-spec band.
+# (Secondary: serial mode needs the module strapped for it -- see the BOM note
+# on us_trigger_pin -- and the ESP32-C3's second UART is better kept free.)
+#
+# PIN BUDGET. Five pins out of the eight unencumbered ones (0,1,3,4,5,6,7,10);
+# GPIO8 is the status LED in base.yaml. Nothing here goes near GPIO2/8/9, the
+# strapping pins, and nothing goes near GPIO11 -- ESPHome accepts GPIO11 and the
+# hardware does not. GPIO0, GPIO1 and GPIO10 are left spare.
+
+substitutions:
+  device_type: utility
+
+  # JSN-SR04T in its default trigger/echo mode. BOM: the module is a 5 V part
+  # and its ECHO line swings to VCC, so the echo pin needs a divider or level
+  # shifter -- 3.3 V into a C3 GPIO, not 5 V.
+  us_trigger_pin: GPIO3
+  us_echo_pin: GPIO4
+
+  # Contactor coil driver. Between reset release and GPIOSwitch/output setup the
+  # pad is a floating input for ~200 ms, so the driver stage must hold the coil
+  # de-energised on its own -- a pull-down at the gate/opto input, not firmware.
+  pump_coil_pin: GPIO5
+  # The contactor's own auxiliary contact, wired back through the same isolation
+  # as any other mains-side input. This is the only thing on the node that knows
+  # whether the motor is actually turning.
+  pump_aux_pin: GPIO6
+  # Sump float switch. Closed = there is water to lift.
+  sump_float_pin: GPIO7
+
+  # Five seconds is a tank, not a tachometer. Slow enough that the median window
+  # spans half a minute of real water, fast enough that the overflow interlock
+  # sees the full mark well before the tank reaches it.
+  sample_interval: 5s
+
+  # Commissioning constants. The node does not read the water, it reads its own
+  # calibration -- an installer measures these once and types them in.
+  tank_height_cm: "100.0"      # floor of the tank to the full surface
+  sensor_offset_cm: "30.0"     # transducer face above the full surface
+  # One number, used twice on purpose: tank_full and the overflow interlock are
+  # one statement about one tank, and splitting them would let them disagree.
+  tank_full_pct: "98.0"
+  tank_empty_pct: "5.0"
+
+  # JSN-SR04T specified measuring range. Below the floor the transmit burst is
+  # still ringing down when the echo arrives; above the ceiling the return is
+  # under the comparator threshold and what comes back is a timeout constant.
+  # Neither is a distance, so neither becomes a water level.
+  us_min_cm: "20.0"
+  us_max_cm: "400.0"
+
+packages:
+  base: !include base.yaml
+
+# Only for the midnight roll of pump_runtime_today. Sourced from the hub because
+# this node has no RTC and no reason to reach the internet; see the note on
+# pump_runtime_today for what that costs when the hub is down.
+time:
+  - platform: homeassistant
+    id: hub_time
+    on_time:
+      - seconds: 0
+        minutes: 0
+        hours: 0
+        then:
+          - sensor.duty_time.reset: pump_runtime_today
+
+output:
+  # No `switch:` here, deliberately. A switch is something the hub can write to,
+  # and the contactor must have exactly one writer: the interlock script. Giving
+  # it a commandable entity would hand the hub a second way to energise the pump
+  # -- one that goes round both interlocks.
+  - platform: gpio
+    id: pump_contactor
+    pin: ${pump_coil_pin}
+
+script:
+  # The only decision logic on this device, and it decides one thing: whether to
+  # refuse. It never starts the pump and it never keeps it running. With both
+  # conditions clear it simply lets the command through.
+  - id: pump_interlocks
+    mode: single
+    then:
+      - lambda: |-
+          const char *lockout = "none";
+          bool close = id(pump).state;
+          if (close) {
+            if (!id(sump_float).state) {
+              // Checked first: a dry run wrecks the pump in minutes while an
+              // overflow only wastes water. With nothing in the sump there is
+              // also nothing that could reach the tank, so the overflow
+              // question does not arise.
+              lockout = "dry_run";
+              close = false;
+            } else if (id(tank_level).has_state() && !std::isnan(id(tank_level).state) &&
+                       id(tank_level).state >= ${tank_full_pct}f) {
+              // Conditioned on a *trustworthy* level. With the transducer out of
+              // its specified band this node knows nothing about the water, and
+              // refusing on a reading it does not have would be a guess. The
+              // unavailable level is on the API for the hub to act on.
+              lockout = "overflow";
+              close = false;
+            }
+          }
+          if (!id(pump_lockout).has_state() || id(pump_lockout).state != lockout) {
+            id(pump_lockout).publish_state(lockout);
+          }
+          if (close) {
+            id(pump_contactor).turn_on();
+          } else {
+            id(pump_contactor).turn_off();
+          }
+
+sensor:
+  - platform: ultrasonic
+    id: tank_distance
+    name: "Tank Distance"
+    trigger_pin: ${us_trigger_pin}
+    echo_pin: ${us_echo_pin}
+    update_interval: ${sample_interval}
+    unit_of_measurement: cm
+    device_class: distance
+    accuracy_decimals: 1
+    icon: mdi:altimeter
+    filters:
+      # The component works in metres; a tank is measured in centimetres.
+      - multiply: 100.0
+      # A splash from the inlet pipe or an echo off a passing ripple is a short,
+      # wrong distance for a sample or two. Five is the smallest odd window that
+      # survives two bad samples in a row. send_every: 1 makes it a rolling
+      # median -- the default of 5 would publish once per five samples and turn
+      # a 5 s sensor into a 25 s one.
+      - median:
+          window_size: 5
+          send_every: 1
+          send_first_at: 1
+      - lambda: |-
+          return (x < ${us_min_cm}f || x > ${us_max_cm}f) ? NAN : x;
+    on_value:
+      # Level, full and empty are all statements about this one measurement, so
+      # they are published from it, in lockstep with it, and they go unavailable
+      # with it. A threshold cannot be more certain than the number it is
+      # applied to.
+      - lambda: |-
+          if (std::isnan(x)) {
+            id(tank_level).publish_state(NAN);
+            // Sensors carry NaN; binary sensors have no such value, so the
+            // honest equivalent is to clear the state outright. That sets
+            // has_state() false, which the API reports as missing_state.
+            id(tank_full).invalidate_state();
+            id(tank_empty).invalidate_state();
+          } else {
+            float pct = clamp(100.0f * (${sensor_offset_cm}f + ${tank_height_cm}f - x) /
+                              ${tank_height_cm}f, 0.0f, 100.0f);
+            id(tank_level).publish_state(pct);
+            id(tank_full).publish_state(pct >= ${tank_full_pct}f);
+            id(tank_empty).publish_state(pct <= ${tank_empty_pct}f);
+          }
+      # A rising level can trip the overflow interlock with no command in sight.
+      - script.execute: pump_interlocks
+
+  - platform: template
+    id: tank_level
+    name: "Tank Level"
+    unit_of_measurement: "%"
+    state_class: measurement
+    accuracy_decimals: 1
+    icon: mdi:water-percent
+    # Driven entirely by tank_distance's on_value. Polling it would let the two
+    # disagree about the same measurement.
+    update_interval: never
+
+  - platform: duty_time
+    id: pump_runtime_today
+    name: "Pump Runtime Today"
+    # The aux contact, not the command: this counts minutes the motor turned.
+    sensor: pump_running
+    accuracy_decimals: 0
+    entity_category: ""
+    # Survives a reboot, because half a day of pump hours is exactly what an
+    # installer chasing a bill will ask about, and a two-second power blink
+    # discarding it would make the figure useless. Costs one NVS write per
+    # update_interval while the pump is running.
+    restore: true
+    update_interval: 60s
+    # It resets to zero at local midnight, from the on_time rule above. With the
+    # hub unreachable there is no clock, so the reset does not happen and the
+    # figure keeps accruing -- visibly wrong rather than silently wrong, and it
+    # corrects itself on the next midnight after the hub returns.
+
+binary_sensor:
+  - platform: gpio
+    id: pump_running
+    name: "Pump Running"
+    device_class: running
+    pin:
+      number: ${pump_aux_pin}
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    # A contactor's aux contact bounces on pull-in and drop-out. 30 ms is bounce,
+    # not policy -- long enough to settle, short enough that pump_runtime_today
+    # is not systematically short.
+    filters:
+      - delayed_on_off: 30ms
+
+  # NOT in the contract's entity list, and published anyway. Two reasons.
+  #
+  # Rule 2: everything that is not an interlock is raw measurement published to
+  # the API, and a float switch is raw measurement. Without it the hub learns
+  # there is no source water only by commanding the pump and reading "dry_run"
+  # back off pump_lockout -- it cannot decide *not* to ask.
+  #
+  # And `internal: true` does not hide it from the acceptance test anyway:
+  # ESPHome stamps `name:` onto an internal entity from its `id`, so
+  # tools/entity_diff.py reports it either way (docs/esphome-fidelity.md, change
+  # A.7, is the open item). An internal entity showing up in that diff would
+  # tell the next agent to add something to the simulator that the real device
+  # never puts on the wire. Better to mean it.
+  - platform: gpio
+    id: sump_float
+    name: "Sump Float"
+    # on = there is water in the sump to lift.
+    device_class: moisture
+    pin:
+      number: ${sump_float_pin}
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      # A float switch in a sump chatters on every ripple. One second of
+      # agreement before either edge is believed.
+      - delayed_on_off: 1s
+    on_state:
+      - script.execute: pump_interlocks
+
+  # Published from tank_distance, never polled. No lambda means the template
+  # platform disables its own loop and leaves the state to us.
+  - platform: template
+    id: tank_full
+    name: "Tank Full"
+    icon: mdi:cup-water
+
+  - platform: template
+    id: tank_empty
+    name: "Tank Empty"
+    # Not an interlock input. An empty overhead tank is a reason to run the
+    # pump, not to refuse to.
+    device_class: problem
+    icon: mdi:cup-outline
+
+switch:
+  - platform: template
+    id: pump
+    name: "Pump"
+    icon: mdi:water-pump
+    # ALWAYS_OFF, not RESTORE_*. The contactor already comes up open, but a node
+    # that came back still holding "on" would close it the instant the interlock
+    # cleared -- an unattended pump start hours later, which is the exact failure
+    # the fail-open channel exists to prevent. The hub re-commands after boot.
+    restore_mode: ALWAYS_OFF
+    optimistic: false
+    turn_on_action:
+      # Publish first, then let the interlocks answer. The published state is
+      # the command, not a prediction about the motor.
+      - switch.template.publish: {id: pump, state: true}
+      - script.execute: pump_interlocks
+    turn_off_action:
+      - switch.template.publish: {id: pump, state: false}
+      - script.execute: pump_interlocks
+    # TemplateSwitch::setup() calls turn_off() for ALWAYS_OFF, which fires
+    # turn_off_action -- so boot publishes pump=false and pump_lockout=none and
+    # drives the coil low without any on_boot: block. (The separate on_turn_off:
+    # trigger would NOT fire there; see switch4.yaml.)
+
+text_sensor:
+  - platform: template
+    id: pump_lockout
+    name: "Pump Lockout"
+    icon: mdi:water-pump-off
+    entity_category: diagnostic
+    # "none" | "dry_run" | "overflow", published by the interlock script only.
+    update_interval: never

@@ -22,6 +22,104 @@ Two rules that override everything below:
 
 ## 1. BL0940 energy metering calibration
 
+### 1.0 Before you calibrate anything: `legacy_mode` and the schematic constants
+
+**Read this section even if you never touch a YAML file.** It is the difference
+between a bench pass that means something and one that certifies a factor-of-two
+error, and it is the first thing to check when a board's readings are wrong by a
+suspiciously round ratio.
+
+**What the option does.** ESPHome's `bl0940` component has two entirely separate ways
+of turning the chip's raw registers into volts, amps and watts.
+
+* **`legacy_mode: true` — and this is ESPHome's DEFAULT.** The component ignores your
+  board completely and applies four hard-coded constants carried over from the
+  original implementation's reference design: `UREF = 33000`, `IREF = 275000`,
+  `PREF = 1430`, `EREF = 3.6e6 / 297`. It also uses the legacy read/write commands
+  (`0x50` / `0xA0`). It will not accept `resistor_shunt`, `resistor_one` or
+  `resistor_two` at all — the component raises
+  *"Option 'resistor_shunt' is only allowed when legacy_mode: false"* — so a config
+  that leaves the default in place is not merely uncalibrated, it is silently
+  calibrated **to somebody else's shunt**.
+* **`legacy_mode: false`** — the component derives the same four constants from the
+  divider and shunt values you give it, using the BL0940 application note's formulae:
+
+  ```
+  Uref = 79931 / Vref * (R1 * 1000) / (R1 + R2)
+  Iref = 324004 * Rshunt / Vref
+  Pref = Uref * Iref * 4046 / 324004 / 79931
+  Eref = Pref * 3600000 / (1638.4 * 256)
+  ```
+
+  `Vref` defaults to **1.218 V**, the chip's internal reference; leave it alone unless
+  a bench measurement says otherwise.
+
+**Every Veyviz metering block sets `legacy_mode: false`.** There is now exactly one
+such block in the tree: `firmware/packages/metering.yaml`. The switch module includes
+it once and the DB module includes it twice with `vars:` (one instance per meter), so
+`legacy_mode` and the anti-creep filters cannot be right on one device and wrong on
+another. The comment above it says why: every figure this product shows a customer is in **rupees**, computed
+from these registers, so shipping the reference design's constants would put a
+systematic error straight onto a bill projection.
+
+**The size of that error, on this board's numbers.** Legacy `UREF = 33000` against the
+DB module's derived `Uref ≈ 17159` is a factor of **1.92** — a customer's 230 V would
+publish as ~120 V and, with power scaled the same way, a 3 kW geyser would bill at
+about half its real consumption. That is not a rounding difference the bench would
+catch as "slightly low". It is the sort of error that looks plausible on a dashboard
+for a year.
+
+**The three substitutions you actually set.** One name each, the same on every device
+type — the two packages used to spell them differently, which was a trap of its own:
+
+| | substitution | Units | Meaning |
+|---|---|---|---|
+| Shunt / burden | `meter_shunt_mohm` | **mΩ** | `resistor_shunt`. On a shunt board it is the shunt. On a CT board it is the CT's **equivalent** shunt: a 100 A : 50 mA unburdened clamp into a 10 Ω board burden gives 0.5 V at 100 A, i.e. **5 mΩ equivalent**. The DB module sets 5.0; the package default is the datasheet's 1 mΩ RL, because whether the switch module carries a shunt or a CT is still a bench decision. **(TCB: confirm the burden value on the first bench unit and re-derive.)** |
+| Divider low leg | `divider_r1_kohm` | **kΩ** | `resistor_one` — **R1 is the SMALL one**, the bottom leg the chip's V pin sits across. Datasheet reference: **0.51 kΩ**. |
+| Divider high leg | `divider_r2_kohm` | **kΩ** | `resistor_two` — the series string to live. Datasheet reference: **1950 kΩ** (5 × 390 kΩ). |
+
+Set them on the **device** file to calibrate one install, or on `db_module.yaml` /
+`metering.yaml` to change the batch default. The DB module passes them through into
+both of its meter includes, so a device-file override reaches meter A and meter B
+together.
+
+**R1 and R2 are not interchangeable and swapping them is not a small error.** With
+R1 = 0.51 / R2 = 1950 the derived `Uref ≈ 17159`. Swap them and it becomes
+**≈ 65,591,158** — voltage publishes about **3800× low**, i.e. a fraction of a volt
+where 230 V should be. If a board reads essentially zero volts while current and the
+UART are both healthy, check the ordering of these two substitutions before you
+suspect the divider.
+
+> **Closed at the Phase 2 integration pass.** `firmware/packages/metering.yaml` used to
+> ship `divider_r1: "1950.0"` and `divider_r2: "1.0"` — the two legs the wrong way
+> round — so any switch module flashed with it would have published `meter_voltage` and
+> `meter_power` at roughly 1/3800 of the true figure. It now ships the datasheet
+> ordering (0.51 / 1950) and derives `Uref ≈ 17159`, the same figure the DB module
+> derives. If you meet a board flashed before that fix, **do not calibrate around it**:
+> no `calibrate_linear` gain of 3800 is acceptable — reflash and start §1.2 again.
+> Verify with `esphome config <device>.yaml | grep voltage_reference`; anything in the
+> millions means the legs are swapped again.
+
+**Order of operations, and it matters.** The schematic constants come **first** and the
+bench fit comes **second**:
+
+1. Set `legacy_mode: false` and the three substitutions from the **schematic** — the
+   resistors and burden actually fitted, not measured values. This gets the reading to
+   within the component tolerance of correct, typically a few percent.
+2. Then run §1.2–§1.4 and express what is left as `calibrate_linear` filters.
+
+Doing it the other way round — leaving `legacy_mode` at its default and absorbing the
+1.92× into a `calibrate_linear` gain — produces numbers that pass §1.5 on the bench
+and then move when anything about the board changes, because the constant is
+compensating for a design mismatch rather than a component tolerance. A
+`calibrate_linear` gain outside roughly **0.9–1.1** is a signal that something upstream
+is wrong; investigate it, do not adopt it.
+
+**Recorded per unit.** The three substitution values in force go into the calibration
+record (§1.7, `bl0940` block) alongside the constants. A record without them cannot be
+reproduced, because the same raw readings mean different things under different
+divider values.
+
 ### 1.1 What you need
 
 | Item | Specification | Why this and not something cheaper |
@@ -47,6 +145,11 @@ Two rules that override everything below:
    (`wiring-and-pinmap.md` §1.3). Fix the board; do not proceed.
 4. Firmware in **calibration mode**: all `calibrate_linear` filters removed or set to
    identity, so you are reading raw values. Record the firmware version on the sheet.
+   **Confirm at the same time that the config has `legacy_mode: false` and the three
+   schematic substitutions of §1.0**, and copy those three numbers onto the sheet
+   before the first reading. Calibrating a board still running ESPHome's default
+   constants produces a gain near 1.92 and a record that certifies nothing. The
+   anti-creep filters (§1.5) stay in — they are product behaviour, not calibration.
 5. CT (if fitted) clipped fully closed around the single live conductor of the load
    bank, arrow toward the load. A CT that has not clicked shut reads 10–40 % low and
    reads *stably* low, which is indistinguishable from a gain error until you open the
@@ -109,12 +212,28 @@ within tolerance and the integration is correct, energy follows. P4 is a *check*
 a fit. An energy error with a passing power figure means a timing or accumulation
 bug, and it goes to firmware, not to calibration.
 
-These land in the device config as ESPHome `calibrate_linear` filters, expressed as
-`raw -> actual`:
+These land as ESPHome `calibrate_linear` filters, expressed as `raw -> actual`, **on
+top of** the schematic constants of §1.0 — never instead of them. The
+`legacy_mode`/`resistor_*` block is what makes the raw figure nearly right; the filters
+below trim the remainder.
+
+**Where they go, now that there is one metering block for the whole product.** A trim
+that belongs to a *batch* is added to `firmware/packages/metering.yaml` and every meter
+inherits it. A trim that belongs to *one meter* — a DB module whose meter A and meter B
+were fitted with different CTs — has no hook yet: add the datapoints as substitutions
+in `metering.yaml` (identity defaults, e.g. `v_cal_p2: "1.0 -> 1.0"`) and pass the real
+pair through the `vars:` of that meter's include, the same way the resistor values are
+passed. No such hook is in the file today because no calibrated board exists yet, and a
+knob nobody has turned is a knob nobody has tested. The shape is:
 
 ```yaml
 sensor:
   - platform: bl0940
+    uart_id: meter_a_uart       # illustrative -- the real block is metering.yaml
+    legacy_mode: false          # never omit: the default is true
+    resistor_shunt: 5.0         # mΩ  — CT equivalent, §1.0
+    resistor_one: 0.51          # kΩ  — R1 is the SMALL leg
+    resistor_two: 1950.0        # kΩ
     voltage:
       filters:
         - calibrate_linear:
@@ -151,6 +270,8 @@ A unit passes only if **every** line passes. There is no "close enough" column.
 | Sign | all points | power **positive** | CT reversed — turn the clamp around, do not negate in software |
 | Warm-up drift | end of session, repeat P2 | within **±0.5 %** of the original P2 | Thermal problem in the enclosure |
 | Internal temperature | end of session | rise **≤ 15 °C** above ambient **(TCB)** | Ventilation |
+| **Config sanity**, before P0 | read back the device config | `legacy_mode` is **false**; `resistor_one` < `resistor_two`; `resistor_shunt` matches the fitted burden | Wrong constants — §1.0. Fix and reflash; do **not** absorb it into a gain |
+| **Resulting gains** | after §1.4 | every `calibrate_linear` gain within **0.9–1.1** | A gain outside this band is compensating for a design mismatch, not a tolerance. Near **1.92** specifically means `legacy_mode` was left at its default |
 
 For a **db_module**, run the whole sequence **twice**, once for meter A and once for
 meter B. They are separate chips on separate UARTs with separate CTs; a shared result
@@ -209,6 +330,14 @@ carries a printed label with the serial and a QR code pointing at the record.
   },
   "ambient_c": 29.4,
   "supply_waveform": "sine",
+  "bl0940": {
+    "legacy_mode": false,
+    "reference_voltage": 1.218,
+    "resistor_shunt_mohm": 5.0,
+    "resistor_one_kohm": 0.51,
+    "resistor_two_kohm": 1950.0,
+    "derived": {"uref": 17158.9, "iref": 1330065.7, "pref": 3565.523, "eref": 30603.134}
+  },
   "points": [
     {"id": "P0",  "ref_w": 0.0,    "dut_w": 0.0,    "dut_a": 0.0},
     {"id": "P0b", "ref_w": 5.1,    "dut_w": 5.4,    "dut_a": 0.024},
@@ -297,9 +426,26 @@ build the table from measured distances first and only then start at §2.2.
 Open the device's entities and watch them directly — not a dashboard card, the raw
 entities:
 
-`mmwave_presence`, `mmwave_moving`, `mmwave_still`, `mmwave_distance` (cm),
-`mmwave_moving_energy` (%), `mmwave_still_energy` (%), `mmwave_target_count`,
+`mmwave_presence`, `mmwave_moving`, `mmwave_still`, `mmwave_moving_distance` (cm),
+`mmwave_still_distance` (cm), `mmwave_detection_distance` (cm),
+`mmwave_moving_energy` (%), `mmwave_still_energy` (%),
 plus `pir`, `illuminance`, `temperature`, `humidity`.
+
+> **Two corrections to the rest of §2, which was written against a planned entity set
+> rather than the shipped LD2410.** There is **no `mmwave_distance`** — the LD2410
+> reports three distances and the firmware publishes all three; wherever a step below
+> says "`mmwave_distance`", read **`mmwave_still_distance`** for bleed-through work
+> (a neighbour through a partition is a *still* return) and `mmwave_moving_distance`
+> for walk tests. There is **no `mmwave_target_count`** at all — it is an LD2450
+> sensor and this product ships the LD2410 — so every acceptance line phrased as
+> "`mmwave_target_count` = 0" is satisfied by `mmwave_presence` = false, and
+> "`mmwave_target_count` ≥ 1" by `mmwave_presence` = true. The procedures and the
+> numbers are unaffected; only the entity names are.
+>
+> Also note that ESPHome's `ld2410` platform applies a default **`settle: 1000ms`**
+> filter to every binary sensor. Veyviz overrides it to `filters: []` — dwell belongs
+> to the hub — so the latency figures in §2.9 are measured against a node with **no**
+> settle filter. A stock LD2410 config would read ~1 s slower on every one of them.
 
 The node publishes **raw values only** — no occupancy state machine, no lux
 thresholds, no dwell logic. What you tune here is the sensor, and only the sensor.

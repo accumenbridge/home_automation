@@ -1,0 +1,11 @@
+# Living room presence node.
+#
+# Wall mounted at 1.2-1.5 m, boresight across the room and away from the fan's
+# blade path -- moving air moves curtains and a radar cannot tell a curtain
+# from a chest. docs/wiring-and-pinmap.md 6.1.
+substitutions:
+  device_name: veyviz-presence-living
+  friendly_name: Living Room Presence
+
+packages:
+  presence: !include ../packages/presence.yaml

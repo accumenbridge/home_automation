@@ -56,9 +56,13 @@ __all__ = [
     "RadarTarget",
     "decode_ir_code",
     "encode_ir_code",
+    "coolix_words",
+    "coolix_command",
+    "coolix_payload",
     "LD2410_MAX_RANGE_CM",
     "LD2410_BLIND_ZONE_CM",
     "BH1750_MAX_LX",
+    "RADAR_THROTTLE_S",
 ]
 
 #: Longest range an LD2410 can be configured for.  Gate 8 sits at 6 m and there
@@ -112,6 +116,32 @@ DEFAULT_MAX_DISTANCE_CM = 500.0
 DEFAULT_STILL_THRESHOLD = 20.0
 DEFAULT_MOVING_THRESHOLD = 30.0
 
+#: Slowest rate at which the five ld2410 *sensors* reach the API.  ESPHome's
+#: ld2410 sensor schema ships a default filter chain of
+#: ``timeout: {timeout: 1000ms, value: last}`` followed by
+#: ``throttle_with_priority: 1000ms``, and ``firmware/packages/presence.yaml``
+#: deliberately leaves it in place: distance and energy are telemetry, and
+#: unthrottled the module's 10 Hz frame rate would push ten updates a second per
+#: sensor at the API for no gain.  The *binary* sensors are a different story --
+#: see :meth:`VirtualPresenceNode._publish_radar`.
+RADAR_THROTTLE_S = 1.0
+
+#: What an LD2410 reports in a distance field with no target of that kind: a
+#: uint16 zero.  Verified in ``components/ld2410/ld2410.cpp`` -- every frame
+#: publishes all three distances through ``SAFE_PUBLISH_SENSOR``, which is a
+#: plain ``publish_state`` with a duplicate check.  There is no NaN and no
+#: missing-state path, so the honest model of the wire is a zero, not silence.
+#: The zero is a sentinel and not a measurement: nothing is 0 cm from the
+#: module, and 0 cm is inside the blind zone where a real return cannot exist.
+LD2410_NO_TARGET_CM = 0.0
+
+#: Coolix carries two 24-bit words.  A normal frame repeats the same word, and
+#: the firmware's ``send_ir_coolix`` action takes them as two plain ints.
+COOLIX_WORD_MASK = 0xFFFFFF
+#: High byte every Coolix frame carries.  Real, and the only real thing in the
+#: packing below.
+COOLIX_PREFIX = 0xB2
+
 #: Tokens a bare word in an IR code is allowed to mean.
 _POWER_WORDS = {
     "on": True,
@@ -150,19 +180,21 @@ class RadarTarget:
 
 
 def decode_ir_code(code: str) -> Dict[str, Any]:
-    """Turn a Veyviz IR code string into an AC command dict.
+    """Turn a readable Veyviz code string into an AC command dict.
 
-    The wire format is deliberately readable rather than a captured hex frame::
+    A SIMULATOR CONVENIENCE, NOT A WIRE FORMAT.  What actually crosses the API
+    is a pair of 24-bit Coolix words -- see :func:`coolix_words` and the
+    ``send_ir_coolix`` action in ``firmware/packages/presence.yaml`` -- and what
+    ``ir_last_received`` publishes is ``coolix:0xB2BFC0,0xB2BFC0``.  This
+    readable form exists one level above that, so a scenario reads::
 
         "power=on;mode=cool;setpoint=24"
         "off"
         "cool 23"
 
-    A real blaster sends a protocol-specific bit pattern, and simulating that
-    would mean writing a Coolix encoder *and* a Coolix decoder whose only job is
-    to cancel each other out.  What matters for Phase 1 is that the command
-    crosses an open-loop link that can silently swallow it, and a readable
-    payload keeps a failing scenario legible.
+    and a failing run says which setting was lost rather than which bit was.
+    The harness converts it to a word pair at the point of transmission; no
+    entity and no API action ever carries it.
 
     Args:
         code: the code string to decode.
@@ -235,14 +267,132 @@ def encode_ir_code(**command: Any) -> str:
     return ";".join(parts)
 
 
+# ---------------------------------------------------------------------------
+# Coolix words -- the two integers that actually cross the API
+# ---------------------------------------------------------------------------
+#
+# ``firmware/packages/presence.yaml`` exposes exactly one API action:
+#
+#     send_ir_coolix(code_first: int, code_second: int)
+#
+# ESPHome actions accept only bool/int/float/string and arrays of those, and
+# the node does no parsing -- it shifts the two words out of an LED and has no
+# idea what "24 degrees" means.  That is the surface the hub will program
+# against, so it is the surface the simulator exposes.
+#
+# The *packing* below is a simulator convention and is not the real Coolix bit
+# layout.  Writing a genuine Coolix encoder and a genuine Coolix decoder whose
+# only job is to cancel each other out would add a hundred lines of bit
+# fiddling that no scenario can observe.  What the scenarios need is that the
+# API carries two opaque integers -- so a Phase 3 rule cannot accidentally be
+# written against a readable payload that the hardware will never see -- and
+# that the pair round-trips deterministically.  Both hold here.
+
+_MODE_INDEX = {mode: index for index, mode in enumerate(_MODE_WORDS)}
+_INDEX_MODE = {index: mode for mode, index in _MODE_INDEX.items()}
+_FAN_WORDS = ("low", "medium", "high", "auto")
+_FAN_INDEX = {fan: index + 1 for index, fan in enumerate(_FAN_WORDS)}
+_INDEX_FAN = {index: fan for fan, index in _FAN_INDEX.items()}
+
+
+def coolix_words(command: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Tuple[int, int]:
+    """Pack an AC command into the two 24-bit words the API action carries.
+
+    Args:
+        command: a command dict, or ``None`` to build one from ``kwargs``.
+
+    Returns:
+        ``(code_first, code_second)``.  The second word repeats the first,
+        which is what an ordinary Coolix frame does and what the firmware's
+        comment on ``send_ir_coolix`` says callers usually pass.
+    """
+    merged: Dict[str, Any] = dict(command or {})
+    merged.update(kwargs)
+
+    word = COOLIX_PREFIX << 16
+    setpoint = None
+    for key in _SETPOINT_KEYS:
+        if merged.get(key) is not None:
+            setpoint = int(round(float(merged[key])))
+            break
+    if setpoint is not None:
+        word |= max(0, min(255, setpoint))
+    mode = merged.get("mode")
+    if mode in _MODE_INDEX:
+        word |= (_MODE_INDEX[mode] + 1) << 8
+    if merged.get("power") is not None:
+        word |= 1 << 12
+        if merged["power"]:
+            word |= 1 << 11
+    fan = merged.get("fan")
+    if fan in _FAN_INDEX:
+        word |= _FAN_INDEX[fan] << 13
+    word &= COOLIX_WORD_MASK
+    return word, word
+
+
+def coolix_command(code_first: int, code_second: int) -> Dict[str, Any]:
+    """Unpack a word pair back into an AC command dict.
+
+    The inverse of :func:`coolix_words`.  On real hardware this decode happens
+    *inside the air conditioner*, not on the node; it lives here only because
+    the virtual :class:`~sim.world.ac.ACUnit` takes a command dict at its
+    ingress rather than a bit pattern.  Nothing on the simulated node reads the
+    result -- it is handed straight to the AC, exactly as the real node hands
+    the bits straight to the LED.
+    """
+    word = int(code_first) & COOLIX_WORD_MASK
+    if int(code_second) & COOLIX_WORD_MASK != word:
+        # Two different words is a legal Coolix frame; this codec has no second
+        # meaning to give the second word, so it takes the first and says so.
+        pass
+    command: Dict[str, Any] = {}
+    setpoint = word & 0xFF
+    if setpoint:
+        command["setpoint"] = float(setpoint)
+    mode_bits = (word >> 8) & 0x7
+    if mode_bits:
+        command["mode"] = _INDEX_MODE[mode_bits - 1]
+    if word & (1 << 12):
+        command["power"] = bool(word & (1 << 11))
+    fan_bits = (word >> 13) & 0x7
+    if fan_bits in _INDEX_FAN:
+        command["fan"] = _INDEX_FAN[fan_bits]
+    return command
+
+
+def coolix_payload(code_first: int, code_second: int) -> str:
+    """The exact string the firmware's ``on_coolix`` lambda builds.
+
+    ``snprintf(buf, sizeof(buf), "coolix:0x%06X,0x%06X", x.first, x.second)``
+    -- transcribed rather than paraphrased, because this string is what a hub
+    rule will match on.
+    """
+    return (
+        f"coolix:0x{int(code_first) & COOLIX_WORD_MASK:06X},"
+        f"0x{int(code_second) & COOLIX_WORD_MASK:06X}"
+    )
+
+
 class VirtualPresenceNode(VirtualDevice):
     """Radar + PIR + light + climate sensing for one room, and an IR blaster.
 
     Entities: ``mmwave_presence``, ``mmwave_moving``, ``mmwave_still``, ``pir``
-    (binary_sensor); ``mmwave_distance``, ``mmwave_moving_energy``,
-    ``mmwave_still_energy``, ``mmwave_target_count``, ``illuminance``,
-    ``temperature``, ``humidity`` (sensor); ``ir_last_received``
-    (text_sensor).  Service: ``send_ir(protocol, code)``.
+    (binary_sensor); ``mmwave_moving_distance``, ``mmwave_still_distance``,
+    ``mmwave_detection_distance``, ``mmwave_moving_energy``,
+    ``mmwave_still_energy``, ``illuminance``, ``temperature``, ``humidity``
+    (sensor); ``ir_last_received`` (text_sensor).  API action:
+    ``send_ir_coolix(code_first, code_second)``.
+
+    **The radar is an LD2410 and the entity names are its own.**  An earlier
+    draft of this file carried ``mmwave_distance`` and ``mmwave_target_count``,
+    and neither exists: the LD2410 reports *three* distances and no count at
+    all, while ``target_count`` is an LD2450 quantity.  The two modules do not
+    expose the same measurements and the firmware picks one (see the header of
+    ``firmware/packages/presence.yaml`` for why it is the LD2410 -- the hub's
+    rules are written against the still/moving energies, which the LD2450 does
+    not have).  ESPHome derives an entity's wire identity from its name, so
+    those names are not this simulator's to choose.
 
     Config keys (from the house YAML ``devices:`` block):
         room: room the node is mounted in.  Required.
@@ -273,34 +423,53 @@ class VirtualPresenceNode(VirtualDevice):
     def build_entities(self) -> None:
         self._read_config()
 
-        self.presence_entity = self._binary("mmwave_presence", "mmWave Presence", "occupancy")
-        self.moving_entity = self._binary("mmwave_moving", "mmWave Moving", "motion")
-        self.still_entity = self._binary("mmwave_still", "mmWave Still", "occupancy")
+        # Icons and device classes are the ones the real ld2410 platform applies
+        # from its own schema (components/ld2410/binary_sensor.py), not choices
+        # made here.  They are written out so the descriptor this device hands
+        # the hub matches the compiled firmware field for field, which is what
+        # tools/entity_diff.py and the Phase 3 dashboards both read.
+        self.presence_entity = self._binary(
+            "mmwave_presence", "mmWave Presence", "occupancy", icon="mdi:account"
+        )
+        self.moving_entity = self._binary(
+            "mmwave_moving", "mmWave Moving", "motion", icon="mdi:motion-sensor"
+        )
+        self.still_entity = self._binary(
+            "mmwave_still", "mmWave Still", "occupancy", icon="mdi:motion-sensor"
+        )
+        # No icon: the PIR is a plain `platform: gpio` binary sensor and the gpio
+        # schema supplies none.
         self.pir_entity = self._binary("pir", "PIR", "motion")
 
-        self.distance_entity = self._sensor(
-            "mmwave_distance",
-            "mmWave Distance",
-            unit_of_measurement="cm",
-            device_class="distance",
-            accuracy_decimals=1,
+        # THREE distances, because the module measures three things. The moving
+        # and still ranges are the ranges of the moving and stationary
+        # *components* of the return; the detection distance is the module's own
+        # resolved target range. Collapsing them would throw away the one number
+        # that diagnoses a thin-partition bleed-through -- a neighbour through a
+        # wall shows up as a *still* return at a range past the partition, and
+        # only the still range says so.
+        self.moving_distance_entity = self._distance(
+            "mmwave_moving_distance", "mmWave Moving Distance"
+        )
+        self.still_distance_entity = self._distance(
+            "mmwave_still_distance", "mmWave Still Distance"
+        )
+        self.detection_distance_entity = self._distance(
+            "mmwave_detection_distance", "mmWave Detection Distance"
         )
         self.moving_energy_entity = self._sensor(
             "mmwave_moving_energy",
             "mmWave Moving Energy",
             unit_of_measurement="%",
             accuracy_decimals=0,
+            icon="mdi:motion-sensor",
         )
         self.still_energy_entity = self._sensor(
             "mmwave_still_energy",
             "mmWave Still Energy",
             unit_of_measurement="%",
             accuracy_decimals=0,
-        )
-        self.target_count_entity = self._sensor(
-            "mmwave_target_count",
-            "mmWave Target Count",
-            accuracy_decimals=0,
+            icon="mdi:flash",
         )
         self.illuminance_entity = self._sensor(
             "illuminance",
@@ -314,7 +483,10 @@ class VirtualPresenceNode(VirtualDevice):
             "Temperature",
             unit_of_measurement="°C",
             device_class="temperature",
-            accuracy_decimals=2,
+            # One decimal, not two: the sht3xd platform ships
+            # accuracy_decimals: 1 and claiming a second place here would be the
+            # simulator advertising precision the part is not sold with.
+            accuracy_decimals=1,
         )
         self.humidity_entity = self._sensor(
             "humidity",
@@ -331,7 +503,13 @@ class VirtualPresenceNode(VirtualDevice):
             entity_category="diagnostic",
         )
 
-        self.api.register_service("send_ir", self.send_ir)
+        # Two typed ints, and no protocol argument: the firmware's action is
+        # Coolix-specific and an ESPHome action cannot take a dict anyway.
+        self.api.register_service("send_ir_coolix", self.send_ir_coolix)
+
+        #: Monotonic time the radar sensors last went out.  ``None`` means
+        #: "nothing published yet", which is the state a fresh boot is in.
+        self._radar_published_at: Optional[float] = None
 
         # Set before boot() registers the tick timer.
         self.tick_period = resolve_tick_period(self)
@@ -373,7 +551,9 @@ class VirtualPresenceNode(VirtualDevice):
         self.bleed_rooms = [str(r) for r in (self.config.get("bleed_rooms") or [])]
         self.pir_hold_s = float(self.config.get("pir_hold_s", DEFAULT_PIR_HOLD_S))
 
-    def _binary(self, object_id: str, name: str, device_class: str) -> Entity:
+    def _binary(
+        self, object_id: str, name: str, device_class: str, **kwargs: Any
+    ) -> Entity:
         """Register a binary sensor.
 
         ``device_class`` is a rendering hint for the dashboard -- it tells Home
@@ -382,10 +562,28 @@ class VirtualPresenceNode(VirtualDevice):
         return above its gate threshold", and whether that means somebody lives
         here is the hub's question, asked with several sensors at once.
         """
-        return add_binary_sensor(self.api, object_id, name, device_class)
+        return add_binary_sensor(self.api, object_id, name, device_class, **kwargs)
 
     def _sensor(self, object_id: str, name: str, **kwargs: Any) -> Entity:
         return add_sensor(self.api, object_id, name, **kwargs)
+
+    def _distance(self, object_id: str, name: str) -> Entity:
+        """One of the LD2410's three range sensors, with the platform's fields.
+
+        ``accuracy_decimals: 0`` because the module reports whole centimetres
+        over UART -- a decimal place would be invented precision -- and
+        ``mdi:signal-distance-variant`` because that is ``ICON_SIGNAL``, which
+        the ld2410 sensor schema stamps on all three.
+        """
+        return add_sensor(
+            self.api,
+            object_id,
+            name,
+            unit_of_measurement="cm",
+            device_class="distance",
+            accuracy_decimals=0,
+            icon="mdi:signal-distance-variant",
+        )
 
     # ------------------------------------------------------------------ radar
 
@@ -484,8 +682,16 @@ class VirtualPresenceNode(VirtualDevice):
 
     # --------------------------------------------------------------------- IR
 
-    def send_ir(self, protocol: str, code: str) -> None:
-        """Transmit an IR frame at the AC serving this node's room.
+    def send_ir_coolix(self, code_first: int, code_second: int) -> None:
+        """Transmit a Coolix frame at the AC serving this node's room.
+
+        This is the node's entire API surface for IR, and it is two integers
+        because that is what ``firmware/packages/presence.yaml`` exposes: an
+        ESPHome action takes bool/int/float/string only, and the node parses
+        nothing.  It does not know what "24 degrees" means and must not learn --
+        a node that understood the payload would be a second place where the
+        AC's protocol is encoded, and it would drift from the hub's copy the
+        first time either shipped alone.
 
         Returns nothing, and that is the specification rather than an omission.
         An IR blaster is an open-loop transmitter: with a hand, a curtain or a
@@ -494,32 +700,52 @@ class VirtualPresenceNode(VirtualDevice):
         raised here -- or returned ``False`` -- would hand the hub a success
         signal that the real hardware cannot produce, and Phase 3's
         power-feedback retry loop would be tested against a lie.
+
+        Args:
+            code_first: first 24-bit Coolix word.
+            code_second: second word.  An ordinary frame repeats the first.
         """
+        first = int(code_first) & COOLIX_WORD_MASK
+        second = int(code_second) & COOLIX_WORD_MASK
+        payload = coolix_payload(first, second)
+
         unit = self._ac_unit()
-        command = decode_ir_code(code)
-        command["protocol"] = str(protocol)
-        command["code"] = str(code)
         self.log_event(
             "ir.sent",
-            protocol=str(protocol),
-            code=str(code),
+            protocol="coolix",
+            code=payload,
             ac=None if unit is None else unit.name,
         )
         if unit is None:
             # Nothing in this room listens on IR.  Also silent: a blaster does
             # not know whether anything is out there.
             return
+        # The decode belongs to the air conditioner and happens here only
+        # because the virtual unit's ingress takes a command dict.  See
+        # :func:`coolix_command`.
+        command = coolix_command(first, second)
+        command["protocol"] = "coolix"
+        command["code"] = payload
         unit.receive_ir(command)
 
-    def receive_ir_code(self, protocol: str, code: str) -> None:
-        """A frame arrived at the node's IR *receiver* -- a handset was pressed.
+    def receive_coolix(self, code_first: int, code_second: int) -> None:
+        """A Coolix frame arrived at the node's IR *receiver*.
 
-        Published verbatim so an installer can learn a remote's codes.  The node
-        does not act on it: what a button press should mean is a hub question.
+        Published in the firmware's exact format so an installer can point a
+        customer's own handset at the node and read back what it sent, without
+        a laptop.  The node does not act on it: what a button press should mean
+        is a hub question.
+
+        Only Coolix is published, because only ``on_coolix`` is wired to the
+        text sensor.  ``dump: all`` puts every other protocol in the log for the
+        installer, and nothing at all on the API -- a node that published a
+        Samsung frame into a sensor named for Coolix would be lying about what
+        it decoded.
         """
-        text = f"{protocol}:{code}"
-        self.ir_entity.publish(text)
-        self.log_event("ir.received", protocol=str(protocol), code=str(code))
+        first = int(code_first) & COOLIX_WORD_MASK
+        second = int(code_second) & COOLIX_WORD_MASK
+        self.ir_entity.publish(coolix_payload(first, second))
+        self.log_event("ir.received", protocol="coolix", code=coolix_payload(first, second))
 
     def _ac_unit(self) -> Any:
         finder = getattr(self.world, "ac_in", None)
@@ -531,6 +757,7 @@ class VirtualPresenceNode(VirtualDevice):
         # A real node publishes its first readings within a second of coming up;
         # leaving every sensor unavailable until the first tick would make a
         # scenario asserting on a fresh boot read a state the hardware never has.
+        self._radar_published_at = None
         self._publish_all()
 
     def on_tick(self, dt: float) -> None:
@@ -549,26 +776,41 @@ class VirtualPresenceNode(VirtualDevice):
         # energies go out alongside so the hub can apply its own view.
         moving = moving_energy > self.moving_threshold
         still = still_energy > self.still_threshold
-        reported = [
-            target
-            for target in targets
-            if target.moving_energy > self.moving_threshold
-            or target.still_energy > self.still_threshold
-        ]
+        moving_targets = [t for t in targets if t.moving_energy > self.moving_threshold]
+        still_targets = [t for t in targets if t.still_energy > self.still_threshold]
+        reported = [t for t in targets if t in moving_targets or t in still_targets]
 
-        self.moving_energy_entity.publish(moving_energy)
-        self.still_energy_entity.publish(still_energy)
+        # The binary sensors go out on the edge, with no settle and no debounce.
+        # The ld2410 platform defaults them to `settle: 1000ms` and the firmware
+        # overrides that to `filters: []` on purpose: settle is a dwell timer,
+        # the hub owns dwell, and a second of latency baked into the firmware
+        # cannot be given back hub-side.  The instantaneous transitions below
+        # are therefore correct -- do not "fix" them by adding a settle here.
         self.moving_entity.publish(moving)
         self.still_entity.publish(still)
         self.presence_entity.publish(bool(reported))
-        self.target_count_entity.publish(float(len(reported)))
-        if reported:
-            self.distance_entity.publish(reported[0].distance_cm)
-        else:
-            # No target means no range to report.  Publishing 0 cm would say
-            # "there is something touching the sensor", and a hub averaging
-            # that into a trend would be averaging in a fiction.
-            self.distance_entity.publish(UNAVAILABLE)
+
+        # The five *sensors* keep the platform's filter chain, so they reach the
+        # API at 1 Hz at most however fast the module frames.
+        now = self.clock.monotonic()
+        if (
+            self._radar_published_at is not None
+            and now - self._radar_published_at < RADAR_THROTTLE_S - 1e-9
+        ):
+            return
+        self._radar_published_at = now
+
+        self.moving_energy_entity.publish(moving_energy)
+        self.still_energy_entity.publish(still_energy)
+        # A distance field with no target of that kind carries a uint16 zero,
+        # not silence: the module puts all three ranges in every frame and the
+        # component publishes them verbatim.  0 cm is a sentinel -- it is inside
+        # the blind zone, where no return can exist -- and a hub that trended it
+        # as a distance would be trending a fiction.  Modelling it as
+        # UNAVAILABLE would be tidier and would not be what arrives on the wire.
+        self.moving_distance_entity.publish(_range_of(moving_targets))
+        self.still_distance_entity.publish(_range_of(still_targets))
+        self.detection_distance_entity.publish(_range_of(reported))
 
     def _publish_environment(self) -> None:
         room = self.world.room(self.room_name)
@@ -582,7 +824,7 @@ class VirtualPresenceNode(VirtualDevice):
             self.illuminance_entity.publish(round(max(lux, 0.0), 1))
 
         self.temperature_entity.publish(
-            _in_domain(float(room.temperature), AHT20_TEMPERATURE_RANGE_C, 2)
+            _in_domain(float(room.temperature), AHT20_TEMPERATURE_RANGE_C, 1)
         )
         self.humidity_entity.publish(
             _in_domain(float(room.humidity), AHT20_HUMIDITY_RANGE_PCT, 1)
@@ -593,6 +835,18 @@ class VirtualPresenceNode(VirtualDevice):
             f"<VirtualPresenceNode {self.name} room={self.room_name!r} "
             f"reach={self.max_distance_cm:.0f}cm bleed={self.bleed_rooms}>"
         )
+
+
+def _range_of(targets: List[RadarTarget]) -> float:
+    """Nearest target's range in whole centimetres, or the no-target zero.
+
+    Whole centimetres because the module's range fields are uint16 counts of
+    centimetres -- there is no fractional part to report and
+    ``accuracy_decimals: 0`` on all three sensors says so.
+    """
+    if not targets:
+        return LD2410_NO_TARGET_CM
+    return float(round(targets[0].distance_cm))
 
 
 def _in_domain(value: float, domain: Tuple[float, float], decimals: int) -> Any:

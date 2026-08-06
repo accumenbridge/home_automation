@@ -1,0 +1,30 @@
+# Bedroom 1 4-channel switch module.
+#
+# The bedroom module is the living-room module. Same board, same six-pin shift
+# register pair, same latching relays, same wall-switch reflex -- so this file
+# carries only the two things that are genuinely per-install: the mDNS/hostname
+# and the friendly name a customer reads on the dashboard.
+#
+# THE CHANNEL NAMES STAY Relay1..Relay4, AND THAT IS NOT LAZINESS.
+# ESPHome has no `object_id:` key: the wire identity is sanitised out of the
+# entity's name, so calling channel 1 "Bedside Light" here would move the entity
+# from switch.relay1 to switch.bedside_light on this node and nowhere else.
+# Every install would then expose a different entity set, tools/entity_diff.py
+# would have nothing stable to diff against the simulator, and a hub rule
+# written for one house would silently match nothing in the next. The device
+# publishes canonical English names; the per-room friendly naming is done in the
+# hub, where renaming a light is an edit and not a reflash.
+#
+# What the channels are wired to is in the house file and the install survey,
+# not here -- see docs/install-survey.md. This node does not need to know that
+# channel 2 is a fan any more than a wall plate does.
+substitutions:
+  device_name: veyviz-sw-bed1
+  friendly_name: Bedroom 1 Switch
+  ch1_name: Relay1
+  ch2_name: Relay2
+  ch3_name: Relay3
+  ch4_name: Relay4
+
+packages:
+  switch4: !include ../packages/switch4.yaml

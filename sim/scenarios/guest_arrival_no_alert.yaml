@@ -156,13 +156,27 @@ assertions:
       is applied to it.
 
   - at: "20:07:00"
-    entity: presence_living.mmwave_target_count
-    min: 3
+    world: "occupancy.total_bodies"
+    state: 3
     because: >-
-      Three targets in one room, moving, for an hour and a half. If the alert
-      rule contained any term at all of the form "unusual amount of movement",
-      this evening would trip it repeatedly. It contains no such term, and this
-      assertion is here to keep one from being added the first time somebody
+      Three people in the house, together in one room, for an hour and a half.
+      Stated as ground truth because the radar cannot state it: this assertion
+      used to read ``mmwave_target_count >= 3`` and there is no such entity on
+      the shipping part. An LD2410 is single-target -- it publishes one presence
+      bit and one pair of gate energies no matter how many bodies are in front
+      of it -- and ``target_count`` is an LD2450 quantity.
+
+  - at: "20:07:00"
+    entity: presence_living.mmwave_presence
+    state: "on"
+    because: >-
+      And this is all the radar has to say about those three people: one bit,
+      identical to the bit it would publish for one person reading a book. If
+      the alert rule contained any term at all of the form "unusual amount of
+      movement", this evening would trip it repeatedly -- and on this hardware
+      such a term could not even be written honestly, because the quantity it
+      would need is not measured. The rule contains no such term. This pair of
+      assertions is here to keep one from being added the first time somebody
       asks for a "suspicious activity" feature.
 
   - at: "20:30:02"

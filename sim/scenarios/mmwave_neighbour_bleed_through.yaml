@@ -67,12 +67,15 @@ assertions:
       a sensor stuck on would pass every other assertion below it.
 
   - at: "22:05"
-    entity: presence_bed1.mmwave_distance
-    unavailable: true
+    entity: presence_bed1.mmwave_detection_distance
+    state: 0
     because: >-
-      No target means no range to report. A node that published 0 cm here would
-      be claiming something is touching the sensor, and any trend built on that
-      number would be averaging in a fiction.
+      No target, and the LD2410 says so with a uint16 zero rather than with
+      silence -- it puts all three ranges in every frame and the ESPHome
+      component publishes them verbatim. 0 cm is a sentinel, not a measurement:
+      it is inside the module's own blind zone, where no return can exist. The
+      hub is where that is known, and this line is what stops anybody trending
+      it as a distance.
 
   # --- she walks in next door ------------------------------------------------
   - at: "22:10:01"
@@ -113,16 +116,19 @@ assertions:
       the fix; the fix has to be a second sensor that cannot see through walls.
 
   - at: "22:11"
-    entity: presence_bed1.mmwave_distance
+    entity: presence_bed1.mmwave_still_distance
     min: 421.0
     because: >-
       bed1 is 420 cm deep. A return measured beyond that is by construction
       behind the partition, so this number is the physical proof that the target
       is not in the room the node is mounted in. Phase 3 has this figure and
       still cannot use it alone -- a wardrobe 4.5 m away would read the same.
+      It is the STILL range specifically, because a sleeping neighbour is a
+      stationary return; an LD2410 has no single "distance" and collapsing its
+      three into one would have thrown away which kind of return this was.
 
   - at: "22:11"
-    entity: presence_bed1.mmwave_distance
+    entity: presence_bed1.mmwave_still_distance
     max: 600.0
     because: >-
       The target is inside the node's configured reach, which is the only reason
@@ -131,11 +137,20 @@ assertions:
       privacy consequence, not a tuning knob.
 
   - at: "22:11"
-    entity: presence_bed1.mmwave_target_count
-    state: 1
+    entity: presence_bed1.mmwave_detection_distance
+    min: 421.0
+    max: 600.0
     because: >-
-      Exactly one body, counted through a wall. If the module reported two the
-      scenario would be measuring a ghost target rather than the neighbour.
+      The module's own resolved target sits at the same range as the stationary
+      return, so the body the radar is holding is the neighbour and not a second,
+      nearer thing. This replaces an earlier assertion on a target COUNT: the
+      LD2410 is a single-target module and has no count -- ``target_count`` is an
+      LD2450 quantity, and the firmware ships the LD2410 because the hub's rules
+      need the still/moving energies the LD2450 does not have. The count is gone;
+      what it was guarding against is not. A ghost return anywhere nearer than
+      the partition -- moving or still -- would pull this range down below 421
+      and fail the run, which is the same fault caught by the same means the
+      hardware actually offers.
 
   - at: "22:11"
     entity: presence_bed1.pir

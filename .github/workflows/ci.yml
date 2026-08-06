@@ -86,6 +86,66 @@ jobs:
           path: scenario-results.json
           if-no-files-found: warn
 
+  # Kept out of the simulation job on purpose: installing ESPHome takes minutes
+  # and pulls a large dependency tree, and a unit-test failure should be on the
+  # screen long before that finishes. These two answers are also independent --
+  # the simulator is the specification, this job checks the firmware still
+  # matches it.
+  firmware:
+    name: esphome config, entity diff
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          # ESPHOME_VERSION is pinned in the Makefile, so the Makefile is what
+          # invalidates this cache.
+          cache-dependency-path: Makefile
+
+      - name: Install the ESPHome toolchain
+        run: make firmware-toolchain
+
+      # Same argument as the wall-clock linter self-test above: a validator
+      # nobody has watched fail is a validator that passes forever. This puts an
+      # impossible pin in a throwaway device config and fails if lint-firmware
+      # still calls the tree clean.
+      - name: Self-test the firmware linter
+        run: |
+          cat > firmware/devices/zz-ci-selftest.yaml <<'YAML'
+          substitutions:
+            device_name: veyviz-zz-ci-selftest
+            status_led_pin: GPIO99
+          packages:
+            switch4: !include ../packages/switch4.yaml
+          YAML
+          if make lint-firmware; then
+            rm -f firmware/devices/zz-ci-selftest.yaml
+            echo "lint_firmware passed a config with an out-of-range pin -- the linter is broken"
+            exit 1
+          fi
+          rm -f firmware/devices/zz-ci-selftest.yaml
+          echo "linter correctly rejected the invalid config"
+
+      # VEYVIZ_REQUIRE_ESPHOME turns the contributor-friendly "toolchain missing,
+      # skipping" path into a failure. A CI run that skipped the whole check and
+      # reported green is worse than one that never ran.
+      - name: Validate every device config
+        env:
+          VEYVIZ_REQUIRE_ESPHOME: "1"
+        run: make lint-firmware
+
+      # The acceptance test for the whole phase: the entity names the firmware
+      # registers must be exactly the ones the simulator -- and therefore every
+      # hub rule written against it -- expects.
+      - name: Firmware vs simulator entity sets
+        run: make entity-diff
+
   coverage:
     name: coverage
     runs-on: ubuntu-latest

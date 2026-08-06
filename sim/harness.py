@@ -49,7 +49,12 @@ import yaml
 from sim.clock import DEFAULT_START, VirtualClock, parse_when
 from sim.controller import Controller, NullController
 from sim.devices import DEVICE_TYPES
-from sim.devices.presence_node import VirtualPresenceNode, encode_ir_code
+from sim.devices.presence_node import (
+    VirtualPresenceNode,
+    coolix_words,
+    decode_ir_code,
+    encode_ir_code,
+)
 from sim.esphome_api import UNAVAILABLE, APIClient, APIError, Entity
 from sim.world import World, load_alias_map
 from sim.world.house import house_names
@@ -1709,7 +1714,15 @@ def _ac_command(
     code = encode_ir_code(power=power, mode=mode, setpoint=setpoint, fan=fan)
     if not code:
         raise ActionError(f"ac.command for {target!r} carries no settings to send")
-    blaster.api.execute_service("send_ir", protocol=unit.protocol, code=code)
+    # The readable form above exists so a failing scenario reads as
+    # "power=on;mode=cool;setpoint=24" rather than as two hex words.  It stops
+    # here: what crosses the API is the pair of integers the firmware's
+    # `send_ir_coolix` action takes, because a Phase 3 rule written against a
+    # readable payload would have nothing to send to real hardware.
+    code_first, code_second = coolix_words(decode_ir_code(code))
+    blaster.api.execute_service(
+        "send_ir_coolix", code_first=code_first, code_second=code_second
+    )
 
 
 @action("load.degrade")

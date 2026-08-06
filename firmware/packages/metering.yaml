@@ -1,17 +1,41 @@
-# BL0940 energy metering on UART1.
+# One BL0940 energy meter: its UART, its calibration and its four sensors.
+#
+# ONE METER PER INCLUDE, AND THE INCLUDE IS REUSABLE. Every id and every entity
+# name in here is parameterised, so a node with two meters includes this file
+# twice with different `vars:` rather than copying the block:
+#
+#   packages:
+#     meter_a: !include {file: metering.yaml, vars: {meter_id: meter_a, ...}}
+#     meter_b: !include {file: metering.yaml, vars: {meter_id: meter_b, ...}}
+#
+# It is written this way because the two things below that must never drift --
+# `legacy_mode: false` and the anti-creep filters -- were previously carried by
+# hand into every device that metered anything, and a load-bearing constant that
+# lives in three files is a constant that will eventually be right in two.
 #
 # legacy_mode is set FALSE deliberately. ESPHome defaults it to true, which
-# applies hard-coded calibration constants from the reference design. Every
-# figure this product shows a customer is in rupees, derived from these
-# readings, so shipping someone else's shunt constants would put a systematic
-# error straight onto a bill projection. The references below are the datasheet
-# starting point and are exposed as substitutions for per-batch calibration
-# against a reference meter (docs/calibration.md).
+# applies hard-coded calibration constants from the reference design (and then
+# refuses the schematic ones outright). Every figure this product shows a
+# customer is in rupees, derived from these readings, so shipping someone else's
+# shunt constants would put a systematic error straight onto a bill projection
+# -- 1.92x on voltage and power, which looks plausible on a dashboard for a
+# year. The values below are the datasheet starting point and are exposed as
+# substitutions for per-batch calibration against a reference meter
+# (docs/calibration.md).
+#
+# R1 IS THE SMALL LEG. The component's `resistor_one` is the bottom leg of the
+# divider, in kilohms, and `resistor_two` is the series string to live. Swapping
+# them is not a small error: it moves the derived Uref from ~17159 to
+# ~65,591,158 and the node publishes voltage and power about 3800x low. This
+# file shipped with them the wrong way round until the Phase 2 integration pass;
+# docs/calibration.md 1.0 has the bench symptom.
 #
 # ANTI-CREEP. A BL0940 reports a couple of hundred milliwatts of noise on an
 # open channel. Left alone that accrues into kWh over a month and shows up as a
 # phantom standby load the customer cannot find. The filters below force
-# anything under 1 W or 20 mA to exactly zero.
+# anything under 1 W or 20 mA to exactly zero. They are filters rather than a
+# device option because the chip's fast-RMS threshold is not exposed by the
+# component -- and filters run before publish, so the API never sees the creep.
 #
 # MODIFIED SINE. Not handled here -- it cannot be. The chip integrates assuming
 # a sinusoid and has no idea it is being lied to, so its voltage and power
@@ -20,16 +44,25 @@
 # these values; see sim/scenarios/inverter_modified_sine.yaml.
 
 substitutions:
+  # Prefixes the four entity names, and therefore their object_ids. A node with
+  # one meter leaves it alone and gets meter_voltage / meter_current / ...;
+  # a node with two passes "Meter A" and "Meter B".
   meter_prefix: "Meter"
+  # Distinguishes this instance's uart id from any other instance's. Anything
+  # that would be a duplicate id on a two-meter node is derived from it.
+  meter_id: meter
   bl0940_rx_pin: GPIO20
   bl0940_tx_pin: GPIO21
   # Datasheet reference design. Replace per batch after calibration.
-  shunt_resistor: "1.0"
-  divider_r1: "1950.0"
-  divider_r2: "1.0"
+  # mOhm. On a shunt board this is the shunt; on a CT board it is the CT's
+  # equivalent shunt (docs/calibration.md 1.0). Which one the switch module
+  # carries is still a bench decision, so this stays at the datasheet's RL.
+  meter_shunt_mohm: "1.0"
+  divider_r1_kohm: "0.51"     # kOhm, the SMALL leg -- see above
+  divider_r2_kohm: "1950.0"   # kOhm, 5 x 390k to live
 
 uart:
-  - id: bl0940_uart
+  - id: ${meter_id}_uart
     rx_pin: ${bl0940_rx_pin}
     tx_pin: ${bl0940_tx_pin}
     baud_rate: 4800
@@ -37,12 +70,12 @@ uart:
 
 sensor:
   - platform: bl0940
-    uart_id: bl0940_uart
+    uart_id: ${meter_id}_uart
     update_interval: 10s
     legacy_mode: false
-    resistor_shunt: ${shunt_resistor}
-    resistor_one: ${divider_r1}
-    resistor_two: ${divider_r2}
+    resistor_shunt: ${meter_shunt_mohm}
+    resistor_one: ${divider_r1_kohm}
+    resistor_two: ${divider_r2_kohm}
     voltage:
       name: "${meter_prefix} Voltage"
       accuracy_decimals: 1

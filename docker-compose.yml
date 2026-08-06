@@ -11,9 +11,12 @@
 # Dockerfile, not redesigning the topology under time pressure. Every commented
 # block names the phase that turns it on.
 #
-#   docker compose run --rm sim              # run every scenario, exit non-zero on failure
+#   docker compose run --rm sim              # lint, unit suite, scenarios, mutation check
 #   docker compose run --rm sim make test    # unit suite
 #   docker compose run --rm sim bash         # poke around
+#
+# The firmware checks are deliberately not in here; see the note on the sim
+# service's command.
 
 name: veyviz
 
@@ -36,10 +39,20 @@ services:
       # Phase 3 sets this to 1 in CI, which promotes every hub-dependent
       # scenario from PENDING to a hard failure.
       VEYVIZ_REQUIRE_ALL: "${VEYVIZ_REQUIRE_ALL:-0}"
+    # The simulator half of `make check`, spelled out rather than `make check`
+    # itself. Phase 2 added `lint-firmware` and `entity-diff` to that target and
+    # both shell out to `.venv-esphome/bin/esphome`, whose shebang is an
+    # absolute path on the machine that ran `make firmware-toolchain`. The repo
+    # is bind-mounted, so on a developer's laptop that venv is *present* in this
+    # container and *unusable* -- which fails louder and less usefully than not
+    # being there at all. The firmware checks want the toolchain, so they run on
+    # the host or in CI's separate firmware job:
+    #
+    #   make firmware-toolchain && make lint-firmware entity-diff
     command: >
       bash -lc "apt-get update -qq && apt-get install -y -qq --no-install-recommends make
       && pip install --quiet -r requirements-dev.txt
-      && make check"
+      && make lint test sim mutation"
 
   # ------------------------------------------------------- Phase 3: the hub
   # The on-premises brain. Talks the ESPHome native API to the nodes on the LAN,

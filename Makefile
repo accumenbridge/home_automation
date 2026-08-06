@@ -1,6 +1,8 @@
 SHELL := /bin/bash
 PY ?= python3
 PYTEST ?= $(PY) -m pytest
+ESPHOME_VENV ?= .venv-esphome
+ESPHOME_VERSION ?= 2026.6.5
 
 .DEFAULT_GOAL := help
 
@@ -43,15 +45,37 @@ lint-python: ## Byte-compile check + wall-clock ban check
 	$(PY) tools/check_no_wallclock.py
 
 .PHONY: lint-firmware
-lint-firmware: ## Validate ESPHome YAML (Phase 2)
-	@echo "lint-firmware: no firmware yet (Phase 2)"
+lint-firmware: ## Validate every ESPHome device config
+	$(PY) tools/lint_firmware.py
+
+.PHONY: entity-diff
+entity-diff: ## Firmware entity names vs the simulator's manifest
+	$(PY) tools/entity_diff.py
+
+# ESPHome goes in its own venv, not the system interpreter. Debian patches
+# setuptools in a way that breaks the legacy setup.py builds several of
+# ESPHome's dependencies still ship, so the venv's freshly upgraded
+# pip/setuptools/wheel are load-bearing, not hygiene. Pinned because a config
+# that validates on one ESPHome release is not promised to validate on the next,
+# and tools/entity_diff.py compares the result against the simulator.
+.PHONY: firmware-toolchain
+firmware-toolchain: ## Create .venv-esphome and install ESPHome
+	$(PY) -m venv $(ESPHOME_VENV)
+	$(ESPHOME_VENV)/bin/pip install --upgrade pip setuptools wheel
+	$(ESPHOME_VENV)/bin/pip install esphome==$(ESPHOME_VERSION)
+	$(ESPHOME_VENV)/bin/esphome version
+
+.PHONY: flash
+flash: ## Flash one device: make flash DEVICE=sw-living
+	@test -n "$(DEVICE)" || { echo "usage: make flash DEVICE=<name>"; tools/flash.sh --list | sed 's/^/  /'; exit 2; }
+	tools/flash.sh $(DEVICE) $(FLASH_ARGS)
 
 .PHONY: hardware
 hardware: ## Switch from simulated devices to real hardware
 	@echo "hardware: available once firmware exists (Phase 2)"
 
 .PHONY: check
-check: lint test sim mutation ## Everything CI runs
+check: lint test sim mutation lint-firmware entity-diff ## Everything CI runs
 
 .PHONY: clean
 clean: ## Remove caches

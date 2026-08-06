@@ -1,0 +1,14 @@
+# Utility room: overhead tank level and the borewell pump contactor.
+#
+# tank_height_cm and sensor_offset_cm are commissioning measurements, not
+# product constants -- take them from the tank this node is actually bolted to
+# and record them on the job sheet. Everything else is deliberately left at the
+# package default.
+substitutions:
+  device_name: veyviz-utility-pump
+  friendly_name: Utility Pump
+  tank_height_cm: "100.0"
+  sensor_offset_cm: "30.0"
+
+packages:
+  tank_pump: !include ../packages/tank_pump.yaml

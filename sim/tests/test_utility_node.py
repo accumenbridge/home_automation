@@ -29,10 +29,12 @@ from sim.devices.base import RelayKind, RestoreMode
 from sim.devices.utility_node import (
     JSN_SR04T_MAX_CM,
     JSN_SR04T_MIN_CM,
+    RUNTIME_PUBLISH_S,
+    SUMP_FLOAT_DEBOUNCE_S,
     PumpLockout,
     VirtualUtilityNode,
 )
-from sim.esphome_api import UNAVAILABLE, esphome_object_id
+from sim.esphome_api import UNAVAILABLE, APIClient, esphome_object_id
 from sim.world import World
 
 #: The entity set Phase 2 diffs against compiled ESPHome firmware.  A rename
@@ -46,6 +48,7 @@ FROZEN_UTILITY_ENTITIES = {
     "tank_empty",
     "pump_runtime_today",
     "pump_lockout",
+    "sump_float",
 }
 
 #: Everything ``firmware/packages/base.yaml`` gives every node.
@@ -153,7 +156,11 @@ def test_pump_refuses_to_run_dry() -> None:
     assert world.tank.pump_running is True
 
     world.tank.set_source(False)
-    world.clock.advance(node.tick_period)
+    # The float switch carries `delayed_on_off: 1s` in firmware, so neither edge
+    # is believed until it has held for a second. The pump therefore runs on air
+    # for that second -- see test_sump_float_debounce_delays_the_dry_run_cutout,
+    # which pins the cost -- and this is the tick after the filter flips.
+    world.clock.advance(SUMP_FLOAT_DEBOUNCE_S + node.tick_period)
 
     assert state(node, "pump_running") is False
     assert node.pump_running is False
@@ -207,7 +214,7 @@ def test_pump_command_is_accepted_then_blocked_by_interlock() -> None:
     # The interlock is a condition, not a latch: refill the sump and the
     # standing command takes effect with nobody having to re-send it.
     world.tank.set_source(True)
-    world.clock.advance(node.tick_period)
+    world.clock.advance(SUMP_FLOAT_DEBOUNCE_S + node.tick_period)
 
     assert state(node, "pump_running") is True
     assert state(node, "pump_lockout") == "none"
@@ -267,7 +274,7 @@ def test_overflow_interlock_needs_a_level_it_can_trust() -> None:
     # ...and the float switch still works, which is the point of it being a
     # separate sensor rather than a threshold on the same measurement.
     world.tank.set_source(False)
-    world.clock.advance(node.tick_period)
+    world.clock.advance(SUMP_FLOAT_DEBOUNCE_S + node.tick_period)
     assert state(node, "pump_lockout") == "dry_run"
     assert state(node, "pump_running") is False
 
@@ -415,6 +422,122 @@ def test_unknown_injected_sensor_is_a_scenario_error() -> None:
         node.inject_sensor_fault("tank_distance", "wobbly")
 
 
+def test_sump_float_is_published_raw_and_debounced() -> None:
+    """The float switch is on the API, and it is filtered before it gets there.
+
+    Publishing it is rule 2: everything that is not an interlock is measurement,
+    and a float switch is measurement.  Without it the hub can learn there is no
+    source water only by commanding the pump and reading ``dry_run`` back off
+    ``pump_lockout`` -- it can never decide *not* to ask, which is the difference
+    between a hub that schedules around a dry sump and one that pokes it hourly
+    to find out.
+
+    The debounce is the firmware's ``delayed_on_off: 1s``.  A float in a sump
+    chatters on every ripple and every splash off the inlet, and an unfiltered
+    one would have the contactor chattering with it.
+    """
+    world = build_world()
+    node = build_node(world)
+    assert state(node, "sump_float") is True
+
+    world.tank.set_source(False)
+    world.clock.advance(0.5)
+    # Not believed yet: half a second of "no water" is a ripple.
+    assert state(node, "sump_float") is True
+
+    world.clock.advance(SUMP_FLOAT_DEBOUNCE_S + node.tick_period)
+    assert state(node, "sump_float") is False
+
+    world.tank.set_source(True)
+    world.clock.advance(SUMP_FLOAT_DEBOUNCE_S + node.tick_period)
+    assert state(node, "sump_float") is True
+
+
+def test_sump_float_debounce_delays_the_dry_run_cutout() -> None:
+    """The interlock cannot be faster than the switch it reads.
+
+    The firmware's interlock script reads ``id(sump_float).state``, which is the
+    value *after* ``delayed_on_off: 1s``.  So a sump that goes dry under a
+    running pump keeps that pump running for about a second, and the simulator
+    has to cost that second too -- a node that cut out instantly would be
+    advertising protection the hardware does not give, and the first person to
+    measure a real one would find the seal had already had a second of air.
+    """
+    world = build_world()
+    node = build_node(world)
+    command_pump(node, True)
+    world.clock.advance(5.0)
+    assert node.pump_running is True
+
+    world.tank.set_source(False)
+    world.clock.advance(0.5)
+
+    # Still turning: the filter has not believed the float yet.
+    assert node.pump_running is True
+    assert state(node, "pump_lockout") == "none"
+
+    world.clock.advance(SUMP_FLOAT_DEBOUNCE_S + node.tick_period)
+    assert node.pump_running is False
+    assert state(node, "pump_lockout") == "dry_run"
+    # ...and the world counted the air the pump actually moved.
+    assert world.tank.dry_runtime_s > 0.0
+
+
+def test_one_missed_echo_is_invisible_and_five_are_not() -> None:
+    """ESPHome's median filter drops NaN slots; it does not propagate them.
+
+    ``SortedWindowFilter::get_window_values_`` skips NaN samples and
+    ``MedianFilter::compute_result`` returns NAN only when every slot is bad, so
+    a single dropout never reaches the API and it takes a full window of them to
+    go quiet.  Pinned here because the obvious implementation -- go unavailable
+    on the first missed echo -- is wrong in the direction that matters: Phase 3
+    would be written against a staleness signal arriving four samples early.
+    """
+    world = build_world()
+    node = build_node(world)
+    world.clock.advance(10.0)
+    settled = state(node, "tank_distance")
+    assert settled == pytest.approx(80.0)
+
+    node.inject_sensor_fault("tank_distance", "disconnect")
+    world.clock.advance(node.tick_period)
+    # One bad slot out of five: four good samples still carry the median.
+    assert state(node, "tank_distance") == pytest.approx(settled)
+
+    world.clock.advance(node.tick_period * 3)
+    assert state(node, "tank_distance") == pytest.approx(settled)
+
+    # The fifth consecutive dropout empties the window, and only now does the
+    # node stop reporting.
+    world.clock.advance(node.tick_period)
+    assert state(node, "tank_distance") is UNAVAILABLE
+    assert state(node, "tank_level") is UNAVAILABLE
+
+
+def test_median_of_an_even_window_is_esphome_s_average() -> None:
+    """With NaNs dropped the survivors can be even, and ESPHome averages them.
+
+    That average is a distance the transducer never returned, and this simulator
+    used ``statistics.median_low`` specifically to avoid inventing one.  The
+    firmware is the source of truth, so the invention is modelled rather than
+    corrected: a simulator that filtered better than the hardware would hide the
+    artefact instead of surfacing it for the hub to cope with.
+    """
+    world = build_world()
+    node = build_node(world)
+    world.clock.advance(10.0)
+    assert state(node, "tank_distance") == pytest.approx(80.0)
+
+    # Three dropouts leave two good slots -- 80 and a 90 -- and ESPHome hands
+    # back 85, which no ping measured.
+    node.inject_echo_spike(90.0)
+    world.clock.advance(node.tick_period)
+    node.inject_sensor_fault("tank_distance", "disconnect")
+    world.clock.advance(node.tick_period * 3)
+
+    assert state(node, "tank_distance") == pytest.approx(85.0)
+
+
 # ===========================================================================
 # Runtime accounting
 # ===========================================================================
@@ -425,6 +548,10 @@ def test_pump_runtime_counts_contactor_seconds_not_commanded_ones() -> None:
     world = build_world()
     node = build_node(world)
     world.tank.set_source(False)
+    # Let the float's 1 s debounce settle *before* commanding, so that what is
+    # being measured is "a command the interlock refused" and not the second of
+    # dry running the filter costs on the way in.
+    world.clock.advance(SUMP_FLOAT_DEBOUNCE_S + 1.0)
     command_pump(node, True)
     world.clock.advance(120.0)
 
@@ -434,7 +561,42 @@ def test_pump_runtime_counts_contactor_seconds_not_commanded_ones() -> None:
     world.clock.advance(60.0)
 
     assert node.pump_runtime_today_s == pytest.approx(60.0, abs=2.0)
-    assert state(node, "pump_runtime_today") == pytest.approx(60.0, abs=2.0)
+    # The entity trails the accrued figure by up to one publish interval, and
+    # that lag is the real reporting cadence: duty_time publishes on each edge of
+    # the sensor it counts plus once per update_interval, not once per tick. A
+    # hub trend is built on those messages, so the simulator has to emit them at
+    # the rate the hub will actually see.
+    assert state(node, "pump_runtime_today") == pytest.approx(
+        node.pump_runtime_today_s, abs=RUNTIME_PUBLISH_S
+    )
+
+
+def test_pump_runtime_is_not_published_every_tick() -> None:
+    """duty_time reports once a minute, not once a second.
+
+    Counted over the API rather than read off the entity, because the thing
+    being pinned is the number of *messages* the hub receives.  A node that
+    republished on every tick would put three hundred state updates a minute on
+    a connection shared with every other device in the house, and the figure it
+    was reporting would not be one second better for it.
+    """
+    world = build_world()
+    node = build_node(world)
+    client = APIClient(node.api)
+    client.connect()
+    seen: list = []
+    client.on_state(
+        lambda update: seen.append(update)
+        if update.object_id == "pump_runtime_today"
+        else None
+    )
+
+    command_pump(node, True)
+    world.clock.advance(300.0)
+    assert node.pump_running is True
+
+    # Five minutes of running: one edge plus five polls, give or take one.
+    assert 1 <= len(seen) <= 8, [u.state for u in seen]
 
 
 def test_pump_runtime_resets_at_local_midnight() -> None:
@@ -461,7 +623,7 @@ def test_node_keeps_its_interlocks_with_no_hub_connected() -> None:
     command_pump(node, True)
     world.clock.advance(5.0)
     world.tank.set_source(False)
-    world.clock.advance(node.tick_period)
+    world.clock.advance(SUMP_FLOAT_DEBOUNCE_S + node.tick_period)
 
     assert node.api.client_count == 0
     assert node.pump_running is False

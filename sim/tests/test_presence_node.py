@@ -29,7 +29,11 @@ from sim.clock import IST, VirtualClock
 from sim.devices.presence_node import (
     BH1750_MAX_LX,
     LD2410_MAX_RANGE_CM,
+    LD2410_NO_TARGET_CM,
     VirtualPresenceNode,
+    coolix_command,
+    coolix_payload,
+    coolix_words,
     decode_ir_code,
     encode_ir_code,
 )
@@ -45,10 +49,11 @@ PRESENCE_ENTITIES = {
     "mmwave_moving",
     "mmwave_still",
     "pir",
-    "mmwave_distance",
+    "mmwave_moving_distance",
+    "mmwave_still_distance",
+    "mmwave_detection_distance",
     "mmwave_moving_energy",
     "mmwave_still_energy",
-    "mmwave_target_count",
     "illuminance",
     "temperature",
     "humidity",
@@ -175,7 +180,7 @@ def test_presence_node_publishes_no_derived_state() -> None:
 
     # The only service is the IR blaster.  Nothing configures a threshold, a
     # timer or a mode over the API, because there is nothing here to configure.
-    assert node.api.services == ["send_ir"]
+    assert node.api.services == ["send_ir_coolix"]
 
     # And no relay: a presence node that could switch a light would be able to
     # act on its own readings, which is precisely what must not be possible.
@@ -194,10 +199,11 @@ def test_entity_kinds_match_the_contract() -> None:
     for oid in ("mmwave_presence", "mmwave_moving", "mmwave_still", "pir"):
         assert kinds[oid] is EntityKind.BINARY_SENSOR
     for oid in (
-        "mmwave_distance",
+        "mmwave_moving_distance",
+        "mmwave_still_distance",
+        "mmwave_detection_distance",
         "mmwave_moving_energy",
         "mmwave_still_energy",
-        "mmwave_target_count",
         "illuminance",
         "temperature",
         "humidity",
@@ -206,9 +212,27 @@ def test_entity_kinds_match_the_contract() -> None:
     assert kinds["ir_last_received"] is EntityKind.TEXT_SENSOR
 
     manifest = {row["object_id"]: row for row in node.entity_manifest()}
-    assert manifest["mmwave_distance"]["unit_of_measurement"] == "cm"
     assert manifest["illuminance"]["unit_of_measurement"] == "lx"
     assert manifest["mmwave_still_energy"]["unit_of_measurement"] == "%"
+
+    # The three ranges, field for field against the ld2410 sensor schema:
+    # centimetres, device_class distance, whole numbers (the module's range
+    # fields are uint16 counts of cm), state_class measurement so the hub can
+    # graph them, and ICON_SIGNAL.
+    for oid in (
+        "mmwave_moving_distance",
+        "mmwave_still_distance",
+        "mmwave_detection_distance",
+    ):
+        assert manifest[oid]["unit_of_measurement"] == "cm"
+        assert manifest[oid]["device_class"] == "distance"
+        assert manifest[oid]["accuracy_decimals"] == 0
+        assert manifest[oid]["state_class"] == "measurement"
+        assert manifest[oid]["icon"] == "mdi:signal-distance-variant"
+
+    # The sht3xd platform ships one decimal; two would be precision the part is
+    # not sold with.
+    assert manifest["temperature"]["accuracy_decimals"] == 1
 
 
 # ===========================================================================
@@ -306,8 +330,15 @@ def test_mmwave_holds_still_person() -> None:
     assert state(node, "mmwave_presence") is True
     assert state(node, "mmwave_still") is True
     assert state(node, "mmwave_moving") is False
-    assert state(node, "mmwave_target_count") == 1.0
-    assert state(node, "mmwave_distance") == pytest.approx(200.0)
+    # One body, stationary, two metres out. The still range has her; the moving
+    # range reads the module's no-target zero because there is no moving
+    # component to measure; the detection range -- the module's own resolved
+    # target -- agrees with the still range because there is one body to
+    # resolve. The LD2410 has no target *count*: that is an LD2450 quantity,
+    # and "how many people" is not a question this part answers.
+    assert state(node, "mmwave_still_distance") == pytest.approx(200.0)
+    assert state(node, "mmwave_moving_distance") == LD2410_NO_TARGET_CM
+    assert state(node, "mmwave_detection_distance") == pytest.approx(200.0)
 
     still = state(node, "mmwave_still_energy")
     moving = state(node, "mmwave_moving_energy")
@@ -356,12 +387,16 @@ def test_mmwave_bleeds_through_thin_partition() -> None:
 
     assert state(node, "mmwave_presence") is True
     assert state(node, "mmwave_still") is True
-    assert state(node, "mmwave_target_count") == 1.0
 
     # bed1 is 4.2 m deep, so a body 1 m into bed2 is 5.2 m from the sensor.
-    # Bleed-through always looks like a distant target, which is the one clue
-    # the hub gets.
-    assert state(node, "mmwave_distance") == pytest.approx(520.0)
+    # Bleed-through always looks like a distant *stationary* target, and that
+    # pair of facts -- still, and further away than the room is deep -- is the
+    # only clue in the raw data. It is why the still range is published
+    # separately from the detection range rather than collapsed into one
+    # number: a single "distance" could not say which kind of return it was.
+    assert state(node, "mmwave_still_distance") == pytest.approx(520.0)
+    assert state(node, "mmwave_detection_distance") == pytest.approx(520.0)
+    assert state(node, "mmwave_moving_distance") == LD2410_NO_TARGET_CM
 
     target = node.radar_targets()[0]
     assert target.room == "bed2"
@@ -392,8 +427,12 @@ def test_bleed_through_needs_the_configured_range() -> None:
 
     assert node.radar_targets() == []
     assert state(node, "mmwave_presence") is False
-    assert state(node, "mmwave_target_count") == 0.0
-    assert state(node, "mmwave_distance") is UNAVAILABLE
+    for oid in (
+        "mmwave_moving_distance",
+        "mmwave_still_distance",
+        "mmwave_detection_distance",
+    ):
+        assert state(node, oid) == LD2410_NO_TARGET_CM
 
 
 def test_bleed_through_is_reproducible() -> None:
@@ -419,10 +458,11 @@ def test_bleed_through_is_reproducible() -> None:
                     "mmwave_presence",
                     "mmwave_still",
                     "mmwave_moving",
-                    "mmwave_distance",
+                    "mmwave_moving_distance",
+                    "mmwave_still_distance",
+                    "mmwave_detection_distance",
                     "mmwave_still_energy",
                     "mmwave_moving_energy",
-                    "mmwave_target_count",
                 )
             }
         )
@@ -448,20 +488,31 @@ def test_solid_walls_block_the_radar_too() -> None:
     assert state(node, "pir") is False
 
 
-def test_distance_unavailable_with_no_target() -> None:
-    """An empty room has no range to report, so the node reports none.
+def test_distance_reads_the_no_target_zero_in_an_empty_room() -> None:
+    """An empty room puts a uint16 zero in all three range fields.
 
-    Publishing 0 cm would mean "something is touching the sensor", and a hub
-    trending that figure would be trending a fiction.  Rule 5: silence beats a
-    wrong number.
+    This is the one place the simulator publishes a number it would rather not.
+    0 cm is not a measurement -- it is inside the module's own blind zone, where
+    no return can exist -- and rule 5 would have it be ``UNAVAILABLE``.  But the
+    LD2410 puts all three ranges in every 10 Hz frame and
+    ``components/ld2410/ld2410.cpp`` publishes them verbatim through
+    ``SAFE_PUBLISH_SENSOR``, which has no NaN path and no missing-state path.
+    Modelling silence here would be modelling a wire message that never happens,
+    and Phase 3 would then be written against a state the hardware never sends.
+    The honest split is: the simulator carries the zero, and the *hub* is where
+    "0 cm means no target" is known -- once, in one place.
     """
     world = build_world()
     node = build_node(world, "presence_bed1")
     world.clock.advance(5.0)
 
     assert world.occupancy.bodies_in("bed1") == 0
-    assert state(node, "mmwave_distance") is UNAVAILABLE
-    assert state(node, "mmwave_target_count") == 0.0
+    for oid in (
+        "mmwave_moving_distance",
+        "mmwave_still_distance",
+        "mmwave_detection_distance",
+    ):
+        assert state(node, oid) == LD2410_NO_TARGET_CM
     assert state(node, "mmwave_presence") is False
     # Zero gate energy, on the other hand, is a true measurement.
     assert state(node, "mmwave_still_energy") == 0.0
@@ -608,10 +659,15 @@ def test_blocked_ir_changes_nothing() -> None:
     unit.block_ir(True)
 
     before = (unit.power, unit.mode, unit.setpoint_c, unit.fan)
-    code = encode_ir_code(power=True, mode="cool", setpoint=23)
+    first, second = coolix_words(power=True, mode="cool", setpoint=23)
 
     # No exception, and nothing handed back that could be mistaken for an ack.
-    assert node.api.execute_service("send_ir", protocol="coolix", code=code) is None
+    assert (
+        node.api.execute_service(
+            "send_ir_coolix", code_first=first, code_second=second
+        )
+        is None
+    )
 
     assert (unit.power, unit.mode, unit.setpoint_c, unit.fan) == before
     assert unit.ir_commands_received == 0
@@ -638,7 +694,7 @@ def test_ir_reaches_the_ac_with_a_clear_line_of_sight() -> None:
     unit = world.ac("ac_bed1")
     world.room("bed1").pin_temperature(30.0)
 
-    node.send_ir("coolix", encode_ir_code(power=True, mode="cool", setpoint=23))
+    node.send_ir_coolix(*coolix_words(power=True, mode="cool", setpoint=23))
 
     assert unit.power is True
     assert unit.mode == "cool"
@@ -649,7 +705,7 @@ def test_ir_reaches_the_ac_with_a_clear_line_of_sight() -> None:
     world.clock.advance(5.0)
     assert world.load("ac_bed1").power_w > 0.0
 
-    node.send_ir("coolix", "off")
+    node.send_ir_coolix(*coolix_words(power=False))
     world.clock.advance(5.0)
     assert unit.power is False
     assert world.load("ac_bed1").power_w == 0.0
@@ -661,7 +717,7 @@ def test_send_ir_is_silent_with_no_ac_in_the_room() -> None:
     node = build_node(world, "presence_living")
     assert world.ac_in("living") is None
 
-    assert node.send_ir("coolix", "power=on") is None
+    assert node.send_ir_coolix(*coolix_words(power=True)) is None
     sent = world.events_of("ir.sent")
     assert len(sent) == 1
     assert sent[0].fields["ac"] is None
@@ -678,16 +734,48 @@ def test_ir_last_received_reports_only_frames_the_node_received() -> None:
     world = build_world()
     node = build_node(world, "presence_bed1")
 
-    node.send_ir("coolix", "power=on")
+    node.send_ir_coolix(*coolix_words(power=True))
     assert state(node, "ir_last_received") is UNAVAILABLE
 
-    node.receive_ir_code("nec", "0x20DF10EF")
-    assert state(node, "ir_last_received") == "nec:0x20DF10EF"
+    # The exact string the firmware's on_coolix lambda builds:
+    # snprintf(..., "coolix:0x%06X,0x%06X", x.first, x.second).
+    node.receive_coolix(0xB2BFC0, 0xB2BFC0)
+    assert state(node, "ir_last_received") == "coolix:0xB2BFC0,0xB2BFC0"
     assert len(world.events_of("ir.received")) == 1
 
 
+def test_coolix_words_are_what_crosses_the_api() -> None:
+    """The API carries two opaque integers, and they round-trip.
+
+    The firmware exposes ``send_ir_coolix(code_first: int, code_second: int)``
+    and nothing else -- an ESPHome action takes bool/int/float/string only, and
+    the node parses none of it.  A hub rule written against a readable payload
+    would have nothing it could send to real hardware, so the simulator's API
+    surface is the integer pair too.
+    """
+    first, second = coolix_words(power=True, mode="cool", setpoint=24)
+    # A normal Coolix frame repeats the word, which is why the firmware's
+    # comment says callers usually pass the same value twice.
+    assert first == second
+    assert 0 <= first <= 0xFFFFFF
+    assert coolix_payload(first, second) == f"coolix:0x{first:06X},0x{first:06X}"
+    assert coolix_command(first, second) == {
+        "power": True,
+        "mode": "cool",
+        "setpoint": 24.0,
+    }
+    # Different settings are different words, or the link would be untestable.
+    assert coolix_words(power=False) != coolix_words(power=True)
+
+
 def test_ir_codec_round_trips() -> None:
-    """The code format is readable on purpose, and reversible."""
+    """The readable code format is a simulator convenience, and reversible.
+
+    It exists so a failing scenario reads as ``power=on;mode=cool;setpoint=24``
+    rather than as two hex words.  It never reaches an entity or an API action:
+    the harness converts it to a Coolix word pair at the point of transmission
+    and ``ir_last_received`` publishes only the hex form.
+    """
     assert decode_ir_code(encode_ir_code(power=True, mode="dry", setpoint=25)) == {
         "power": True,
         "mode": "dry",
@@ -702,13 +790,19 @@ def test_ir_codec_round_trips() -> None:
 
 
 def test_unknown_frame_leaves_the_ac_alone() -> None:
-    """A frame the unit does not understand changes none of its settings."""
+    """A frame the unit does not understand changes none of its settings.
+
+    The node shifts out whatever two words it was handed and has no opinion
+    about them -- it cannot tell a valid command from a captured frame meant
+    for a television.  Deciding the payload means nothing is the air
+    conditioner's job, and it does it by changing nothing.
+    """
     world = build_world()
     node = build_node(world, "presence_bed1")
     unit = world.ac("ac_bed1")
     before = (unit.power, unit.mode, unit.setpoint_c)
 
-    node.send_ir("nec", "0xB2BF40")
+    node.send_ir_coolix(0x000000, 0x000000)
 
     assert (unit.power, unit.mode, unit.setpoint_c) == before
     # It was received -- the link was clear -- it just meant nothing.

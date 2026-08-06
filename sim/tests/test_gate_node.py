@@ -34,7 +34,12 @@ from sim.devices.base import (
     RestoreMode,
     UnsafeChannelConfig,
 )
-from sim.devices.gate_node import BarrierState, VirtualGateNode
+from sim.devices.gate_node import (
+    BARRIER_PULSE_S,
+    PHOTOCELL_CLEAR_S,
+    BarrierState,
+    VirtualGateNode,
+)
 from sim.esphome_api import UNAVAILABLE, esphome_object_id
 from sim.world import World
 
@@ -171,7 +176,12 @@ def test_barrier_travel_takes_configured_time() -> None:
     world.clock.advance(node.travel_s - 0.1)
 
     assert state(node, "barrier_state") == BarrierState.OPENING.value
-    assert state(node, "barrier_open") is True
+    # The contact has long since released: barrier_open is a 500 ms momentary
+    # into the site controller's OPEN terminal, exactly as a wall button is, and
+    # the arm keeps travelling after it opens. What the arm is doing is
+    # barrier_state. A hub reading barrier_open to mean "still opening" would be
+    # reading the button, not the gate.
+    assert state(node, "barrier_open") is False
     assert world.load("barrier").on is True
     assert 0.9 < node.position < 1.0
 
@@ -231,7 +241,11 @@ def test_power_cut_mid_travel_leaves_the_position_unknown() -> None:
     node.power_restore()
     world.clock.advance(5.0)
 
-    assert state(node, "barrier_state") is UNAVAILABLE
+    # The word "unknown", not an unavailable state: an ESPHome TextSensor has
+    # no missing-state path -- text_sensor.h offers publish_state(std::string)
+    # and nothing else -- so a template text sensor has to spell out that it does
+    # not know. Any hub rule reading this entity matches the string.
+    assert state(node, "barrier_state") == BarrierState.UNKNOWN.value
     assert node.position == pytest.approx(0.5, abs=0.05)
     # It did not quietly finish its stroke while the supply was away.
     assert world.load("barrier").on is False
@@ -329,6 +343,17 @@ def test_close_command_is_accepted_but_refused_while_the_beam_is_broken() -> Non
     assert world.load("barrier").on is False
 
     node.set_photocell(False)
+
+    # Commanded in the same instant the beam cleared, the barrier still refuses:
+    # the firmware's `delayed_off: 300ms` means a clear has to hold before it is
+    # believed, so a flickering beam cannot hand the arm a momentary all-clear.
+    node.api.send_command("barrier_close", state=True)
+    assert len(world.events_of("gate.photocell_abort")) == 2
+    assert state(node, "barrier_state") != BarrierState.CLOSING.value
+
+    world.clock.advance(PHOTOCELL_CLEAR_S + 0.1)
+    assert state(node, "photocell") is False
+
     node.api.send_command("barrier_close", state=True)
     world.clock.advance(node.travel_s + 1.0)
 
@@ -338,6 +363,28 @@ def test_close_command_is_accepted_but_refused_while_the_beam_is_broken() -> Non
 # ===========================================================================
 # The reader that decides nothing
 # ===========================================================================
+
+
+def test_barrier_contacts_are_momentary() -> None:
+    """``barrier_open`` and ``barrier_close`` are the relays, not the arm.
+
+    They close for ``BARRIER_PULSE_S`` and release, because that is what a dry
+    contact into a barrier controller's OPEN/CLOSE terminal does -- the
+    controller expects a momentary and owns the stroke from there. Holding the
+    contact for the whole travel would be a different electrical instruction,
+    and it would also give the hub a second, worse ``barrier_state`` to read.
+    """
+    world = build_world()
+    node = build_node(world)
+
+    node.api.send_command("barrier_open", state=True)
+    assert state(node, "barrier_open") is True
+
+    world.clock.advance(BARRIER_PULSE_S + 0.05)
+    assert state(node, "barrier_open") is False
+    # ...and the arm is still on its way up, which is the whole distinction.
+    assert state(node, "barrier_state") == BarrierState.OPENING.value
+    assert world.load("barrier").on is True
 
 
 def test_gate_node_does_not_authorise_tags() -> None:
