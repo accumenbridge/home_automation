@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from sim.world.occupancy import PartitionKind
 
@@ -60,6 +60,9 @@ class Room:
     depth_cm: float = 400.0
     window_factor: float = 0.014
     internal_gain: float = 5.0e-7
+    #: Named apertures, so a scenario can say ``window.open: bed1_window``.
+    windows: List[str] = field(default_factory=list)
+    doors: List[str] = field(default_factory=list)
     windows_open: bool = False
     doors_open: bool = False
     #: Air-exchange multipliers applied to ``k_gain`` and ``k_humidity``.

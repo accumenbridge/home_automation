@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import heapq
 import itertools
+import math
 from dataclasses import dataclass, field
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Callable, Iterable, Optional, Union
@@ -70,7 +71,9 @@ class TimerHandle:
         self.name = name
 
     def cancel(self) -> None:
-        self.cancelled = True
+        if not self.cancelled:
+            self.cancelled = True
+            self._clock._note_cancelled()
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         state = "cancelled" if self.cancelled else "active"
@@ -80,7 +83,12 @@ class TimerHandle:
 WhenLike = Union[str, datetime, dtime, float, int, timedelta]
 
 
-def parse_when(value: WhenLike, *, reference: datetime) -> datetime:
+def parse_when(
+    value: WhenLike,
+    *,
+    reference: datetime,
+    origin: Optional[datetime] = None,
+) -> datetime:
     """Resolve a scenario time expression against ``reference``.
 
     Accepted forms::
@@ -92,8 +100,11 @@ def parse_when(value: WhenLike, *, reference: datetime) -> datetime:
         "2025-06-03T06:00:00"    absolute ISO timestamp
         datetime / time / number
 
-    ``"D<n> HH:MM"`` counts days from the scenario start, which is what long
-    scenarios (eight-week fridge degradation) need.
+    ``"D<n> HH:MM"`` counts days from ``origin`` -- the scenario start -- which
+    is what long scenarios (eight-week fridge degradation) need.  It must not be
+    anchored to ``reference``: a timeline stepping D1, D2, D3 would then mean
+    "one day after now" at each step, and the error compounds (day 1, 2, 4, 7,
+    11, ...), so a fourteen-entry timeline silently spans ninety-two days.
     """
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=reference.tzinfo)
@@ -116,8 +127,10 @@ def parse_when(value: WhenLike, *, reference: datetime) -> datetime:
         day_index = int(day_part[1:])
         if day_index < 1:
             raise ValueError(f"day index must be >= 1 in {value!r}")
-        midnight = reference.replace(hour=0, minute=0, second=0, microsecond=0)
-        base = midnight + timedelta(days=day_index - 1)
+        anchor = (origin or reference).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        base = anchor + timedelta(days=day_index - 1)
         return _combine(base.date(), _parse_clock(clock_part), reference.tzinfo)
 
     if "T" in text or text.count("-") >= 2:
@@ -205,6 +218,7 @@ class VirtualClock:
         self._queue: list[_Event] = []
         self._counter = itertools.count()
         self._frozen = False
+        self._cancelled = 0
         self._max_step = float(max_step)
         self._depth = 0
 
@@ -248,7 +262,7 @@ class VirtualClock:
 
     def resolve(self, when: WhenLike) -> datetime:
         """Resolve a scenario time expression against the current time."""
-        return parse_when(when, reference=self.now)
+        return parse_when(when, reference=self.now, origin=self._start)
 
     # ------------------------------------------------------------- freezing
 
@@ -285,8 +299,11 @@ class VirtualClock:
         name: str = "",
     ) -> TimerHandle:
         """Fire ``callback`` once, ``delay`` virtual seconds from now."""
-        if delay < 0:
-            raise ValueError("delay must be >= 0")
+        if not math.isfinite(delay) or delay < 0:
+            # NaN compares False against every bound, so an unchecked NaN slips
+            # into the heap and destroys its ordering invariant -- after which
+            # nothing fires at all and the run reports itself cleanly idle.
+            raise ValueError(f"delay must be a finite number >= 0, got {delay!r}")
         handle = TimerHandle(self, callback, None, name or "after")
         self._push(self._elapsed + delay, handle)
         return handle
@@ -300,10 +317,17 @@ class VirtualClock:
         first_delay: Optional[float] = None,
     ) -> TimerHandle:
         """Fire ``callback`` every ``period`` virtual seconds."""
-        if period <= 0:
-            raise ValueError("period must be > 0")
-        handle = TimerHandle(self, callback, float(period), name or "every")
+        if not math.isfinite(period) or period <= 0:
+            raise ValueError(f"period must be a finite number > 0, got {period!r}")
         delay = period if first_delay is None else first_delay
+        if not math.isfinite(delay) or delay < 0:
+            # A negative first_delay back-dates the first event, which is the
+            # one input that makes _drain_due's missed-period skip reachable --
+            # silently swallowing periods that an integrator assumed it got.
+            raise ValueError(
+                f"first_delay must be a finite number >= 0, got {first_delay!r}"
+            )
+        handle = TimerHandle(self, callback, float(period), name or "every")
         self._push(self._elapsed + delay, handle)
         return handle
 
@@ -311,16 +335,37 @@ class VirtualClock:
         if handle is not None:
             handle.cancel()
 
+    def _note_cancelled(self) -> None:
+        self._cancelled += 1
+        # Cancelled entries are otherwise only reclaimed at the heap head, and
+        # the debounce and reconnect paths cancel-and-reschedule constantly, so
+        # a long run would accumulate dead events without this sweep.
+        if self._cancelled > 64 and self._cancelled * 2 > len(self._queue):
+            self._queue = [e for e in self._queue if not e.handle.cancelled]
+            heapq.heapify(self._queue)
+            self._cancelled = 0
+
     def _push(self, when: float, handle: TimerHandle) -> None:
-        heapq.heappush(self._queue, _Event(when, next(self._counter), handle))
+        # Quantise to nanoseconds so the heap's ordering agrees with the
+        # tolerance _drain_due uses. Without it, two events the drain considers
+        # simultaneous are ordered by float noise rather than insertion
+        # sequence: after(0.1 + 0.2) inserted first fires *after* after(0.3),
+        # on a 5.6e-17 s difference.
+        heapq.heappush(self._queue, _Event(round(when, 9), next(self._counter), handle))
 
     # ------------------------------------------------------------- advancing
 
     def advance(self, seconds: float) -> None:
-        """Advance virtual time by ``seconds``, firing everything due."""
-        if seconds < 0:
-            raise ValueError("cannot advance backwards")
-        self.advance_to(self.now + timedelta(seconds=seconds))
+        """Advance virtual time by ``seconds``, firing everything due.
+
+        Computed in float seconds rather than through ``datetime``, whose
+        microsecond resolution would otherwise quantise sub-microsecond steps
+        away entirely -- and the event queue keeps raw floats, so the two paths
+        have to agree about resolution.
+        """
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError(f"cannot advance by {seconds!r}")
+        self._advance_to_elapsed(self._elapsed + seconds)
 
     def advance_to(self, when: WhenLike) -> None:
         """Advance virtual time to ``when``, firing everything due.
@@ -331,7 +376,20 @@ class VirtualClock:
         target = self.resolve(when)
         if self._frozen:
             return
-        target_elapsed = (target - self._start).total_seconds()
+        self._advance_to_elapsed((target - self._start).total_seconds())
+
+    def _advance_to_elapsed(self, target_elapsed: float) -> None:
+        if self._frozen:
+            return
+        if self._depth:
+            # A callback that advances the clock overshoots the caller's target
+            # and can never be walked back, after which every later timeline
+            # entry earlier than the overshoot is silently dropped.
+            raise RuntimeError(
+                "re-entrant advance(): a scheduled callback advanced the clock. "
+                "Schedule follow-up work with clock.after() instead of advancing "
+                "from inside a callback."
+            )
         if target_elapsed <= self._elapsed:
             self._drain_due(self._elapsed)
             return

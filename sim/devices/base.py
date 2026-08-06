@@ -23,6 +23,7 @@ device type:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import timedelta
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional
 
@@ -37,6 +38,8 @@ from sim.esphome_api import (
 
 __all__ = [
     "RelayKind",
+    "FAIL_OPEN_LOADS",
+    "DEFAULT_OFF_LOADS",
     "RestoreMode",
     "LoadKind",
     "HEATING_LOADS",
@@ -99,10 +102,32 @@ class LoadKind(str, Enum):
     OTHER = "other"
 
 
-#: Loads that turn electricity into heat, or that must never start unattended.
-#: A latching relay on any of these is a wiring defect, not a preference.
-HEATING_LOADS = frozenset(
-    {LoadKind.GEYSER, LoadKind.PUMP, LoadKind.MOTOR, LoadKind.AC}
+#: Loads whose unattended start can injure someone or start a fire.  A latching
+#: relay on any of these is a wiring defect, not a preference, and there is no
+#: escape hatch: a geyser's hazard is a dry element in an empty tank, a pump's
+#: is running dry, a motor's and a barrier's is a moving part with a hand near
+#: it.  A gate barrier is on this list because it is the one load here that can
+#: crush a person.
+FAIL_OPEN_LOADS = frozenset(
+    {LoadKind.GEYSER, LoadKind.PUMP, LoadKind.MOTOR, LoadKind.BARRIER}
+)
+
+#: Loads that should come up off after a power event, but where resuming is a
+#: defensible choice an installer may make explicitly.  An AC restarting
+#: unattended costs money; it does not start a fire, and its compressor has its
+#: own restart lockout.  A server-closet or vaccine-room AC genuinely wants to
+#: resume, and refusing to represent that install would push the installer into
+#: bypassing the relay entirely -- which is worse.  Opting in requires stating a
+#: reason via ``allow_restore_on_power``, so the choice is auditable.
+DEFAULT_OFF_LOADS = FAIL_OPEN_LOADS | {LoadKind.AC, LoadKind.POOJA_LAMP}
+
+#: Retained name for the fail-open set.
+HEATING_LOADS = FAIL_OPEN_LOADS
+
+#: Fields that change what a channel is allowed to do, and therefore have to be
+#: re-checked when they are assigned rather than only at construction.
+_SAFETY_FIELDS = frozenset(
+    {"load_kind", "relay_kind", "restore_mode", "allow_restore_on_power"}
 )
 
 
@@ -122,40 +147,73 @@ class RelayChannel:
     name: str
     load_kind: LoadKind = LoadKind.OTHER
     relay_kind: RelayKind = RelayKind.NON_LATCHING
-    restore_mode: RestoreMode = RestoreMode.ALWAYS_OFF
+    #: ``None`` resolves per relay type in :meth:`__post_init__`.  Defaulting a
+    #: latching channel to ALWAYS_OFF would have the firmware pulse the reset
+    #: coil at boot and open a contact that survived the outage -- silently
+    #: cancelling the entire reason for fitting a latching relay.
+    restore_mode: Optional[RestoreMode] = None
     #: Name of the load in the world model, if this channel drives one.
     load: Optional[str] = None
     physical_state: bool = False
     #: Last state written to flash, for RESTORE_LAST channels.
     remembered_state: bool = False
+    #: Why this channel is allowed to resume after a power event.  Required to
+    #: opt a DEFAULT_OFF_LOADS channel out of ALWAYS_OFF; never accepted for a
+    #: FAIL_OPEN_LOADS channel.
+    allow_restore_on_power: Optional[str] = None
     entity: Optional[Entity] = None
     hold_entity: Optional[Entity] = None
+    #: Virtual time at which a manual hold expires, persisted across reboots so
+    #: a blink cannot silently discard the customer's "leave this alone".
+    hold_until: Any = None
     _device: Optional["VirtualDevice"] = field(default=None, repr=False)
     _hold_handle: Any = field(default=None, repr=False)
+    _initialised: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
+        if self.restore_mode is None:
+            self.restore_mode = (
+                RestoreMode.SENSE_ACTUAL
+                if self.relay_kind is RelayKind.LATCHING
+                else RestoreMode.ALWAYS_OFF
+            )
         self.validate()
+        self._initialised = True
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Re-validate whenever a safety-relevant field is reassigned.
+
+        Construction-time validation alone is not a guarantee: relabelling a
+        socket channel as a geyser after the fact would otherwise walk straight
+        past every check in :meth:`validate`.
+        """
+        object.__setattr__(self, name, value)
+        if name in _SAFETY_FIELDS and getattr(self, "_initialised", False):
+            self.validate()
 
     def validate(self) -> None:
-        """Refuse a wiring that could start a heating load unattended."""
-        if (
-            self.load_kind in HEATING_LOADS
-            and self.relay_kind is RelayKind.LATCHING
-        ):
+        """Refuse a wiring that could start a hazardous load unattended."""
+        if self.load_kind in FAIL_OPEN_LOADS and self.relay_kind is RelayKind.LATCHING:
             raise UnsafeChannelConfig(
                 f"channel {self.object_id!r} drives a {self.load_kind.value} on a "
                 "latching relay: it would hold contact through a power cut and "
-                "re-energise unattended. Heating and pumping loads must be "
+                "re-energise unattended. Loads that can injure or ignite must be "
                 "fail-open (RelayKind.NON_LATCHING)."
             )
-        if (
-            self.load_kind in HEATING_LOADS
-            and self.restore_mode is not RestoreMode.ALWAYS_OFF
-        ):
+        if self.restore_mode is RestoreMode.ALWAYS_OFF:
+            return
+        if self.load_kind in FAIL_OPEN_LOADS:
             raise UnsafeChannelConfig(
                 f"channel {self.object_id!r} drives a {self.load_kind.value} with "
                 f"restore_mode={self.restore_mode.value}: it must come up OFF after "
-                "any power event (RestoreMode.ALWAYS_OFF)."
+                "any power event (RestoreMode.ALWAYS_OFF). This one has no override."
+            )
+        if self.load_kind in DEFAULT_OFF_LOADS and not self.allow_restore_on_power:
+            raise UnsafeChannelConfig(
+                f"channel {self.object_id!r} drives a {self.load_kind.value} with "
+                f"restore_mode={self.restore_mode.value}. That is allowed, but not "
+                "by accident: set allow_restore_on_power to the reason this install "
+                "needs it (e.g. 'server closet AC must resume after an outage')."
             )
 
     # ------------------------------------------------------------------ state
@@ -166,6 +224,10 @@ class RelayChannel:
 
     def set(self, on: bool, *, source: str = "api") -> None:
         """Drive the contact and the load behind it."""
+        if self._device is not None and not self._device.powered:
+            # An unpowered coil driver cannot move a contact.  Silently doing so
+            # would let a scenario "prove" a relay responded during a blackout.
+            return
         on = bool(on)
         changed = on != self.physical_state
         self.physical_state = on
@@ -220,24 +282,53 @@ class RelayChannel:
     def held(self) -> bool:
         return bool(self.hold_entity is not None and self.hold_entity.state is True)
 
-    def set_hold(self, on: bool) -> None:
+    def set_hold(self, on: bool, *, remaining: Optional[float] = None) -> None:
         """Raise or clear the manual hold, auto-releasing after two hours."""
         if self.hold_entity is None:
             return
         device = self._device
-        if device is not None and self._hold_handle is not None:
-            device.clock.cancel(self._hold_handle)
-            self._hold_handle = None
+        self.cancel_hold_timer()
         self.hold_entity.publish(bool(on))
         if on and device is not None:
+            duration = HOLD_DURATION_S if remaining is None else remaining
+            self.hold_until = device.clock.now + timedelta(seconds=duration)
             self._hold_handle = device.clock.after(
-                HOLD_DURATION_S,
+                duration,
                 lambda: self.set_hold(False),
                 name=f"hold-release:{self.object_id}",
             )
-            device.log_event("hold.set", channel=self.object_id)
-        elif not on and device is not None:
-            device.log_event("hold.released", channel=self.object_id)
+            if remaining is None:
+                device.log_event("hold.set", channel=self.object_id)
+        elif not on:
+            self.hold_until = None
+            if device is not None:
+                device.log_event("hold.released", channel=self.object_id)
+
+    def cancel_hold_timer(self) -> None:
+        """Drop the auto-release timer without clearing the hold itself.
+
+        Used when the chip stops: the timer lived in RAM and dies with it, but
+        the customer's intent did not expire just because the power blinked.
+        """
+        if self._device is not None and self._hold_handle is not None:
+            self._device.clock.cancel(self._hold_handle)
+        self._hold_handle = None
+
+    def republish_hold(self) -> None:
+        """Restore the hold at boot, re-arming it for whatever time is left.
+
+        A triple flip means "leave this channel alone". Letting a two-second
+        outage discard that would teach the customer the gesture is unreliable,
+        which is worse than not offering it.
+        """
+        if self.hold_entity is None or self._device is None:
+            return
+        now = self._device.clock.now
+        if self.hold_until is not None and self.hold_until > now:
+            self.set_hold(True, remaining=(self.hold_until - now).total_seconds())
+        else:
+            self.hold_until = None
+            self.hold_entity.publish(False)
 
 
 class WallSwitchInput:
@@ -308,8 +399,24 @@ class WallSwitchInput:
             self._flip_count = 0
 
     def reset(self) -> None:
+        """Clear the reflex's volatile state, exactly as a chip reset does.
+
+        A GPIO edge waiting out its debounce lives in RAM.  A reset destroys it:
+        real ESPHome re-reads the *pin level* at boot, it never replays a queued
+        edge.  Dropping ``_pending`` here is what stops a switch flipped in the
+        dark during an outage from toggling a relay milliseconds after the
+        device reboots -- on the far side of the ALWAYS_OFF policy that had just
+        run, and logged as a legitimate wall-switch toggle.
+        """
+        if self._pending is not None:
+            self.device.clock.cancel(self._pending)
+            self._pending = None
         self._last_ms = 0
         self._flip_count = 0
+
+    def republish_position(self) -> None:
+        """Publish the pin level at boot, the way ESPHome reads GPIO on start."""
+        self.entity.publish(self.position)
 
 
 class VirtualDevice:
@@ -498,9 +605,20 @@ class VirtualDevice:
         self.status_led = "warning"
 
         for channel in self.channels.values():
+            if channel.relay_kind is RelayKind.NON_LATCHING:
+                # On an ESP32-C3 a software reset returns the driver pad to its
+                # reset default -- input, no drive -- so a coil relay really does
+                # release for the few hundred milliseconds of reset, bootloader
+                # and init.  Emitting that transient matters: it is enough to
+                # trip a compressor's restart lockout, and a simulator that
+                # skipped it would hide the glitch until the bench unit arrives.
+                self._drive_load(channel, False)
+        for channel in self.channels.values():
             channel.on_boot()
+            channel.republish_hold()
         for wall in self.wall_switches.values():
             wall.reset()
+            wall.republish_position()
 
         self.api.entity("veyviz_version").publish(VEYVIZ_FIRMWARE_VERSION)
         self.api.entity("device_type").publish(self.device_type)
@@ -536,10 +654,21 @@ class VirtualDevice:
         if self._tick_handle is not None:
             self.clock.cancel(self._tick_handle)
             self._tick_handle = None
+        for wall in self.wall_switches.values():
+            # An edge still inside its debounce window dies with the RAM it
+            # lived in.  Without this, a switch flipped in the dark toggles the
+            # relay milliseconds after the device reboots -- past the
+            # ALWAYS_OFF policy that had just run, and logged as a legitimate
+            # wall toggle.  Sub-40 ms interruptions are ordinary grid events.
+            wall.reset()
         for channel in self.channels.values():
             channel.on_power_loss()
-            # The load follows the contact, whatever the firmware thought.
-            self._drive_load(channel, channel.physical_state)
+            channel.cancel_hold_timer()
+            # No supply, no current, whatever the contact is doing.  The
+            # contact position and the current flowing through it are different
+            # facts: a latching contact survives the cut and re-energises its
+            # load at boot, not here.
+            self._drive_load(channel, False)
         # Every entity becomes unknown.  A dead device reports nothing, and the
         # hub must not carry stale values forward as if they were fresh.
         for entity in self.api.entities.values():
@@ -559,27 +688,43 @@ class VirtualDevice:
         self.boot()
 
     def reboot(self, *, reason: str = "requested") -> None:
-        """Warm restart -- the chip resets, the relays do not lose coil power.
+        """Warm restart -- the chip resets while the supply stays up.
 
-        Contrast with :meth:`power_loss`: a fail-open relay stays closed across
-        a firmware restart because the supply never went away.  Whether it comes
-        back on is then purely a ``restore_mode`` decision.
+        Contrast with :meth:`power_loss`, where the rail itself goes away.  Here
+        the supply never drops, but the relays are not untouched either: a
+        software reset returns the driver pads to their reset default, so a coil
+        relay releases for the duration of reset and init and then follows
+        ``restore_mode``.  A latching contact genuinely does not move.
         """
+        if not self.powered:
+            # A dead chip cannot be restarted.  Without this guard the hub's
+            # restart button resurrects an unpowered device, which then reports
+            # itself connected and drives loads that have no supply.
+            return
         self.log_event("device.reboot", device=self.name, reason=reason)
         self.api.drop_all("reboot")
         self.booted = False
         self.boot()
 
     def factory_reset(self) -> None:
-        """Five-second BOOT-button hold.  Wipes credentials, opens the AP."""
+        """Five-second BOOT-button hold.  Wipes credentials, opens the AP.
+
+        ESPHome's factory reset erases preferences *and restarts the node*, and
+        the restart is the part that matters here: without it every
+        ``ALWAYS_OFF`` channel keeps conducting.  A node that has just lost its
+        credentials is in AP fallback and unreachable by the hub, so leaving a
+        geyser energised would leave the wall switch as the only way to stop it.
+        """
         self.factory_reset_count += 1
         for channel in self.channels.values():
             channel.remembered_state = False
+            channel.hold_until = None
         self.wifi_up = False
         self.ap_fallback_active = True
         self.api.link_up = False
         self.api.drop_all("factory reset")
         self.log_event("device.factory_reset", device=self.name)
+        self.reboot(reason="factory_reset")
 
     # ------------------------------------------------------------------- wifi
 

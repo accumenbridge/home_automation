@@ -1,0 +1,58 @@
+# The Guardian house: locked up, monsoon outside, nobody in it for weeks.
+#
+# Everything is inherited from `default` so the two houses cannot drift apart;
+# what changes is the weather, who is home, and the fact that the AC is off and
+# every window is shut.  That combination is what lets indoor RH climb past
+# 75 % on its own -- the physical precondition the Guardian dry-cycle answers.
+# Nothing here scripts the humidity; it is the consequence of a sealed house
+# sitting inside a saturated monsoon airmass.
+extends: default
+name: vacant
+description: Closed, unoccupied Kerala house during the south-west monsoon.
+
+weather:
+  # Peak monsoon: a narrow temperature swing and air that never dries out.
+  temp_min: 23.5
+  temp_max: 29.0
+  humidity_min: 85.0
+  humidity_max: 98.0
+  cloud_cover: 0.85
+
+rooms:
+  living:
+    humidity: 58.0
+    windows_open: false
+    doors_open: false
+  kitchen:
+    humidity: 58.0
+    windows_open: false
+  bed1:
+    humidity: 57.0
+    windows_open: false
+  bed2:
+    humidity: 57.0
+    windows_open: false
+  bath1:
+    humidity: 62.0
+  utility:
+    humidity: 60.0
+  outdoor:
+    humidity: 92.0
+
+# Nobody is home.  The people still exist -- the family is away, not deleted --
+# so a scenario can walk one of them back through the front door.
+people:
+  amma:
+    room: null
+    known_phone: true
+  achan:
+    room: null
+    known_phone: true
+
+ac_units:
+  ac_bed1:
+    power: false
+
+tank:
+  level_l: 700.0
+  draw_lpm: 0.0

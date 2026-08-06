@@ -1,0 +1,124 @@
+# A residents' society entrance: one boom barrier, a guard cabin, and the RFID
+# reader that decides nothing.
+#
+# The gate node publishes the tag UID it read and the state of the barrier.
+# Whether a UID is *authorised* is a hub question and deliberately not modelled
+# here -- a node that decides access on its own is a node that grants access
+# when the network is down.
+name: society_gate
+description: Society gate node -- boom barrier, loop detector, photocell, RFID.
+tick: 1.0
+seed: 0
+
+weather:
+  lat: 9.9312
+  lon: 76.2673
+  temp_min: 24.0
+  temp_max: 34.0
+  peak_hour: 15.0
+  humidity_min: 60.0
+  humidity_max: 92.0
+  cloud_cover: 0.25
+
+grid:
+  mains_present: true
+  nominal_voltage: 230.0
+  frequency: 50.0
+  sag_v_per_w: 0.006
+
+rooms:
+  gate:
+    temperature: 30.0
+    humidity: 70.0
+    depth_cm: 700.0
+    window_factor: 1.0
+    k_gain: 0.02
+    k_humidity: 0.02
+    humidity_offset: 0.0
+    adjacent:
+      guard_room: solid
+      approach: open
+  guard_room:
+    temperature: 29.0
+    humidity: 66.0
+    depth_cm: 260.0
+    window_factor: 0.03
+    adjacent:
+      gate: solid
+  approach:
+    temperature: 30.0
+    humidity: 70.0
+    depth_cm: 1200.0
+    window_factor: 1.0
+    k_gain: 0.02
+    k_humidity: 0.02
+    humidity_offset: 0.0
+    adjacent:
+      gate: open
+
+loads:
+  barrier:
+    room: gate
+    kind: barrier
+    profile: motor
+    rated_w: 180.0
+    power_factor: 0.80
+    inrush_multiple: 4.0
+    inrush_s: 0.5
+    heat_fraction: 1.0
+  light_gate:
+    room: gate
+    kind: light
+    profile: led
+    rated_w: 24.0
+    power_factor: 0.90
+    lux: 90.0
+    heat_fraction: 1.0
+  light_guard:
+    room: guard_room
+    kind: light
+    profile: led
+    rated_w: 10.0
+    power_factor: 0.90
+    lux: 220.0
+    heat_fraction: 1.0
+
+people:
+  guard:
+    room: guard_room
+    known_phone: false
+
+devices:
+  gate1:
+    type: gate
+    room: gate
+    load: barrier
+    travel_s: 6.0
+
+  sw_gate:
+    type: switch4
+    room: guard_room
+    channels:
+      - relay: 1
+        load: light_gate
+        load_kind: light
+        relay_kind: latching
+        restore_mode: sense_actual
+        wall_switch: true
+      - relay: 2
+        load: light_guard
+        load_kind: light
+        relay_kind: latching
+        restore_mode: sense_actual
+        wall_switch: true
+
+  presence_gate:
+    type: presence
+    room: guard_room
+    mmwave_max_distance_cm: 400
+    still_threshold: 20
+    moving_threshold: 30
+    bleed_rooms: []
+
+aliases:
+  barrier: gate1.barrier_open

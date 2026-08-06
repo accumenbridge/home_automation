@@ -1,0 +1,336 @@
+# Three-bedroom Kerala home, Kochi.  This is the reference house: unless a
+# scenario says otherwise, this is what it is describing.
+#
+# Rooms declare adjacency with the partition between them, and every adjacency
+# is stated from both sides -- sim/tests/test_world_physics.py enforces that.
+# bed1 and bed2 share a THIN partition, which is the one place a 24 GHz radar
+# can bleed into the wrong room.
+name: default
+description: Reference three-bedroom Kerala home with inverter, tank and one AC.
+tick: 1.0
+seed: 0
+
+weather:
+  lat: 9.9312
+  lon: 76.2673
+  temp_min: 24.0
+  temp_max: 34.0
+  peak_hour: 15.0
+  humidity_min: 60.0
+  humidity_max: 92.0
+  cloud_cover: 0.25
+
+grid:
+  mains_present: true
+  nominal_voltage: 230.0
+  frequency: 50.0
+  sag_v_per_w: 0.006
+  inverter:
+    battery_wh: 1200.0
+    soc: 1.0
+    max_output_w: 800.0
+    waveform: modified_sine
+    online: false
+    efficiency: 0.85
+
+tank:
+  capacity_l: 1000.0
+  level_l: 500.0
+  inflow_lpm: 30.0
+  draw_lpm: 0.0
+  height_cm: 100.0
+  # Mounted 30 cm above the full level, so a full tank reads 30 cm and an empty
+  # one reads 130 cm -- both comfortably inside the JSN-SR04T's 20..400 cm band.
+  sensor_offset_cm: 30.0
+  source_available: true
+  empty_pct: 5.0
+  full_pct: 98.0
+
+rooms:
+  living:
+    temperature: 29.0
+    humidity: 62.0
+    depth_cm: 520.0
+    window_factor: 0.015
+    windows: [living_window]
+    doors: [front_door]
+    adjacent:
+      kitchen: open
+      bed1: solid
+      bed2: solid
+      bath1: solid
+      utility: solid
+      outdoor: solid
+  kitchen:
+    temperature: 29.5
+    humidity: 63.0
+    depth_cm: 380.0
+    window_factor: 0.010
+    windows: [kitchen_window]
+    adjacent:
+      living: open
+      utility: solid
+      outdoor: solid
+  bed1:
+    temperature: 28.5
+    humidity: 60.0
+    depth_cm: 420.0
+    window_factor: 0.008
+    k_cool: 0.0045
+    windows: [bed1_window]
+    adjacent:
+      bed2: thin
+      living: solid
+      bath1: solid
+  bed2:
+    temperature: 28.5
+    humidity: 60.0
+    depth_cm: 400.0
+    window_factor: 0.008
+    windows: [bed2_window]
+    adjacent:
+      bed1: thin
+      living: solid
+  bath1:
+    temperature: 28.0
+    humidity: 68.0
+    depth_cm: 240.0
+    window_factor: 0.004
+    adjacent:
+      living: solid
+      bed1: solid
+  utility:
+    temperature: 29.0
+    humidity: 66.0
+    depth_cm: 300.0
+    window_factor: 0.020
+    adjacent:
+      kitchen: solid
+      living: solid
+      outdoor: open
+  outdoor:
+    temperature: 29.0
+    humidity: 70.0
+    depth_cm: 800.0
+    window_factor: 1.0
+    # Outdoors is outdoors: it tracks the weather with a two-minute time
+    # constant rather than a two-hour one.
+    k_gain: 0.02
+    k_humidity: 0.02
+    humidity_offset: 0.0
+    adjacent:
+      living: solid
+      kitchen: solid
+      utility: open
+
+loads:
+  light_living:
+    room: living
+    kind: light
+    profile: led
+    rated_w: 12.0
+    power_factor: 0.90
+    lux: 320.0
+    heat_fraction: 1.0
+  light_bed1:
+    room: bed1
+    kind: light
+    profile: led
+    rated_w: 9.0
+    power_factor: 0.90
+    lux: 260.0
+    heat_fraction: 1.0
+  light_outdoor:
+    room: outdoor
+    kind: light
+    profile: led
+    rated_w: 15.0
+    power_factor: 0.90
+    lux: 0.0
+    heat_fraction: 1.0
+  pooja_lamp:
+    room: living
+    kind: pooja_lamp
+    profile: led
+    rated_w: 5.0
+    power_factor: 0.90
+    lux: 20.0
+    heat_fraction: 1.0
+  fan_living:
+    room: living
+    kind: fan
+    profile: motor
+    rated_w: 60.0
+    power_factor: 0.85
+    inrush_multiple: 3.5
+    inrush_s: 0.4
+    heat_fraction: 1.0
+  fan_bed1:
+    room: bed1
+    kind: fan
+    profile: motor
+    rated_w: 55.0
+    power_factor: 0.85
+    inrush_multiple: 3.5
+    inrush_s: 0.4
+    heat_fraction: 1.0
+  socket_living:
+    room: living
+    kind: socket
+    profile: electronic
+    rated_w: 90.0
+    power_factor: 0.95
+    inrush_multiple: 1.5
+    heat_fraction: 1.0
+  geyser:
+    room: bath1
+    kind: geyser
+    profile: resistive
+    rated_w: 3000.0
+    power_factor: 1.0
+    # Nearly all of it goes into the water in the tank, not the bathroom air.
+    heat_fraction: 0.08
+  pump:
+    room: utility
+    kind: pump
+    profile: motor
+    rated_w: 750.0
+    power_factor: 0.80
+    inrush_multiple: 4.0
+    inrush_s: 0.6
+    heat_fraction: 0.15
+  ac_bed1:
+    room: bed1
+    kind: ac
+    profile: compressor
+    rated_w: 1150.0
+    standby_w: 75.0
+    power_factor: 0.95
+    inrush_multiple: 6.0
+    # The indoor unit removes heat; k_cool in the room model is where that
+    # shows up, so counting its wattage as room heat would double-book it.
+    heat_fraction: 0.0
+  fridge:
+    room: kitchen
+    kind: socket
+    profile: compressor
+    rated_w: 130.0
+    standby_w: 3.0
+    power_factor: 0.70
+    inrush_multiple: 6.0
+    # Always plugged in and never switched: a fridge on a relay is a defect.
+    on: true
+    duty_cycling: true
+    duty_period_s: 1800.0
+    duty_low: [28.0, 0.35]
+    duty_high: [38.0, 0.55]
+    health: 1.0
+    heat_fraction: 1.0
+
+ac_units:
+  ac_bed1:
+    room: bed1
+    load: ac_bed1
+    power: false
+    mode: cool
+    setpoint_c: 24.0
+    fan: auto
+    protocol: coolix
+
+people:
+  amma:
+    room: living
+    known_phone: true
+  achan:
+    room: living
+    known_phone: true
+
+devices:
+  sw_living:
+    type: switch4
+    room: living
+    channels:
+      - relay: 1
+        load: light_living
+        load_kind: light
+        relay_kind: latching
+        restore_mode: sense_actual
+        wall_switch: true
+      - relay: 2
+        load: fan_living
+        load_kind: fan
+        relay_kind: latching
+        restore_mode: sense_actual
+        wall_switch: true
+      - relay: 3
+        load: socket_living
+        load_kind: socket
+        relay_kind: latching
+        restore_mode: sense_actual
+        wall_switch: true
+      - relay: 4
+        load: pooja_lamp
+        load_kind: pooja_lamp
+        relay_kind: latching
+        restore_mode: sense_actual
+        wall_switch: true
+
+  sw_bed1:
+    type: switch4
+    room: bed1
+    channels:
+      - relay: 1
+        load: light_bed1
+        load_kind: light
+        relay_kind: latching
+        restore_mode: sense_actual
+        wall_switch: true
+      - relay: 2
+        load: fan_bed1
+        load_kind: fan
+        relay_kind: latching
+        restore_mode: sense_actual
+        wall_switch: true
+      - relay: 3
+        load: light_outdoor
+        load_kind: light
+        relay_kind: latching
+        restore_mode: sense_actual
+        wall_switch: true
+
+  db:
+    type: db_module
+    room: utility
+    channels:
+      # A 3 kW heating element on a fail-open contactor that always comes up
+      # off.  RelayChannel refuses anything else for a geyser.
+      - relay: 1
+        load: geyser
+        load_kind: geyser
+        relay_kind: non_latching
+        restore_mode: always_off
+    meter_a: main
+    meter_b: geyser
+
+  presence_living:
+    type: presence
+    room: living
+    mmwave_max_distance_cm: 500
+    still_threshold: 20
+    moving_threshold: 30
+    bleed_rooms: []
+
+  presence_bed1:
+    type: presence
+    room: bed1
+    # Reaches 6 m in a 4.2 m room -- past the thin partition into bed2, which
+    # is the whole point of this node's configuration.
+    mmwave_max_distance_cm: 600
+    still_threshold: 15
+    moving_threshold: 25
+    bleed_rooms: [bed2]
+
+  utility:
+    type: utility
+    room: utility
+    pump_load: pump
