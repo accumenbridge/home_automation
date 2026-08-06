@@ -133,6 +133,17 @@ DEFAULT_OFF_LOADS = FAIL_OPEN_LOADS | {LoadKind.AC, LoadKind.POOJA_LAMP}
 #: Retained name for the fail-open set.
 HEATING_LOADS = FAIL_OPEN_LOADS
 
+# LoadKind.SOCKET is deliberately in neither set, and the reasoning is worth
+# writing down because it looks like an oversight.  A general-purpose socket can
+# have anything plugged into it, immersion rods included -- but a socket on a
+# latching relay behaves exactly like a socket with no relay at all: live again
+# when the power returns.  We would not be adding a hazard, we would be leaving
+# the existing one alone.  Forcing sockets fail-open, by contrast, kills the
+# fridge after every outage and spoils a freezer full of food, which is a new
+# hazard we invented.  The protection sockets actually need is the rule that
+# nothing may automate them -- enforced in the hub, and asserted by
+# test_sockets_never_presence_driven.
+
 #: Fields that change what a channel is allowed to do, and therefore have to be
 #: re-checked when they are assigned rather than only at construction.
 _SAFETY_FIELDS = frozenset(

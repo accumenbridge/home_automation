@@ -64,6 +64,15 @@ Recognise these instantly. They account for a large share of tickets.
   inverter.** Deliberate: silence beats a wrong number. Current still reads. §6.
 * **`grid_voltage` reads `0.0`, not `unavailable`, during an outage.** Zero volts on
   the mains side is a true reading. §1.
+* **Every node's status LED blinks slowly while the hub is down.** "No hub client
+  connected" is a warning condition, so a hub outage produces a house full of blinking
+  nodes and a call that sounds much worse than it is. §10.
+* **A firmware update or a node reboot briefly opens the coil-held (fail-open)
+  channels.** For the few hundred milliseconds of reset and init the GPIO pads sit at
+  their reset default — input, no drive — so the coil genuinely releases. On a light
+  that is a blink. On an AC or a fridge it can start the compressor's ~3-minute
+  restart lockout, and the customer sees "the AC stopped and won't come back". Wait
+  it out. §8.
 
 ---
 
@@ -105,11 +114,20 @@ an on-site fix if the node is genuinely down.
 4. If the node reappears, read `uptime` and the `device.boot` event count over the
    last hour. **Repeated boots with uptime under 60 s = brownout loop**, not a network
    problem.
-5. If it never reappears, ask for the **status LED**: solid = running and associated;
-   slow blink = running, no WiFi; fast blink = fault; dark = **no supply**. Dark
-   settles it.
-6. Slow blink → radio. Check `wifi_signal` history from before the outage. If it was
-   already −70 dBm or worse, the outage did not cause this, it exposed it.
+5. If it never reappears, ask for the **status LED** — and read it correctly. This is
+   ESPHome's `status_led`, and it is **dark when healthy**, not lit:
+
+   | LED | Meaning |
+   |---|---|
+   | **Dark** | Either perfectly healthy (powered, associated, hub connected) **or completely unpowered.** The LED cannot tell those apart. |
+   | **Slow blink** | The chip is running but something is missing — no WiFi, or WiFi up with no hub client connected. |
+   | **Fast blink** | Fault, or not yet booted. |
+
+   Because dark is ambiguous, resolve it with a second signal: **ask them to flip the
+   wall switch.** A click means the chip is alive and you have a radio or hub problem;
+   silence means no supply.
+6. Slow blink → radio or hub. Check `wifi_signal` history from before the outage. If
+   it was already −70 dBm or worse, the outage did not cause this, it exposed it.
 
 ### Fix
 

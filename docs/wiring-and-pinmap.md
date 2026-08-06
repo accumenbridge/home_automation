@@ -49,7 +49,7 @@ module and why the DB module gives up its serial console.
 |---|---|---|
 | **GPIO11–GPIO17** | **Do not exist on this module** | They are bonded inside the package to the embedded 4 MB SPI flash. GPIO11 is VDD_SPI (the flash supply rail); GPIO12–17 are SPIHD / SPIWP / SPICS0 / SPICLK / SPID / SPIQ. They are not brought out to any pad of the MINI-1. A schematic that references GPIO13 is a schematic for a different module. |
 | **GPIO2** | **Unavailable — do not use** | Strapping pin. It is sampled at reset and **must be HIGH** for the chip to boot from flash. Any external circuit that can hold it low at reset — a relay driver with a pull-down, a wall switch closed to GND, a sensor that idles low — produces a node that never boots. In the field that looks like a dead device on the customer's wall, and it is only "dead" while the switch is in one position, so it is diagnosed as intermittent. We refuse it entirely: GPIO2 gets a 10 kΩ pull-up to 3V3 and **no other connection**, on every board. |
-| **GPIO8** | Strapping — usable **only** with a mandatory 10 kΩ pull-up | Sampled at reset. Must be HIGH to enter download boot. With no external pull it floats, and a floating GPIO8 gives a node that cannot be reflashed on the bench or recovered in the field. The 10 kΩ pull-up to 3V3 is not optional and is not a placement-optimisation candidate. Because it is held high at reset, the only load it may drive is the **status LED wired active-LOW** (LED anode to 3V3 through 1 kΩ, cathode to GPIO8) — the LED is therefore dark at reset and during download boot, which is also the correct visual behaviour. |
+| **GPIO8** | Strapping — 10 kΩ pull-up fitted, but see the correction below | Sampled at reset. Must be HIGH **to enter download boot**; it is *not* consulted on a normal SPI boot. With no external pull it floats, so holding BOOT may fail to drop the chip into download mode — a node that is awkward to reflash on the bench, not a node that fails to run. The 10 kΩ pull-up to 3V3 stays, for flashability. Because it is held high at reset, the only load it may drive is the **status LED wired active-LOW** (LED anode to 3V3 through 1 kΩ, cathode to GPIO8) — the LED is therefore dark at reset and during download boot, which is also the correct visual behaviour. |
 | **GPIO9** | Strapping — reserved for the BOOT / config button | Has the internal weak pull-up at reset, so it is the one strapping pin that is safe to take to GND through a momentary button. It is the download-mode button at manufacture and the **factory-reset button (5-second hold)** in the field, matching `VirtualDevice.factory_reset()`. Nothing else is ever wired to GPIO9. |
 | **GPIO18 / GPIO19** | Reserved: USB D− / D+ | USB Serial/JTAG. Used for factory programming and for the log console on nodes that have given up UART0. Using them as ordinary GPIO permanently costs you USB recovery on a board you cannot easily open. Leave them on the programming pads and nowhere else. |
 | **GPIO20 / GPIO21** | UART0 RX / TX — the console, **unless the device needs the second UART** | On the DB module these carry the second BL0940 and the console moves to USB CDC (`logger: hardware_uart: USB_SERIAL_JTAG`). On every other device type they are console test-points only, not routed to a terminal. |
@@ -58,6 +58,19 @@ module and why the DB module gives up its serial console.
 > something any Veyviz board relies on. Both get external resistors. A design that
 > depends on an undocumented-in-practice internal pull is a design that fails on
 > one silicon revision.
+
+#### Correction to the project brief's pin map
+
+Three claims in the original brief did not survive checking against the ESP-IDF
+and esptool sources. They are recorded here because a wiring document that
+silently disagrees with the brief is worse than one that says which is right.
+See `docs/esphome-fidelity.md` for the traced evidence.
+
+| Brief says | Actually | Consequence if believed |
+|---|---|---|
+| "GPIO 8 status LED, 10k pull-up **MANDATORY** (strapping pin)" | GPIO8 gates *download-mode entry only*; a normal boot ignores it. Boot mode is chosen by **GPIO9** (internal 45 kΩ pull-up, BOOT button to GND). The pull-up on GPIO8 is worth fitting for reliable flashing — it is not what makes the node boot. | Someone debugging a dead node chases GPIO8 when the fault is elsewhere, and nobody fits the **10 kΩ pull-down on GPIO9** that a BOOT button actually wants. |
+| "GPIO 11–17 are internal flash" | True of 12–17. **GPIO11 is VDD_SPI** and ESPHome *silently accepts it* — no compile error. | A config that builds cleanly and then fails only on hardware. This is the worst failure shape we have: it passes CI. |
+| Pin map assigns GPIO20/21 to the BL0940 without comment | GPIO20/21 **is UART0, the log console**. Taking it for the second meter is legitimate but costs the serial console, so the logger must move to USB CDC. | A device that compiles, runs, and has no diagnostics on the one interface an installer reaches for first. |
 
 ### 1.2 Analog
 
@@ -166,6 +179,14 @@ channel for any of them, and refuses any restore mode other than `ALWAYS_OFF`.
 The standard Living switch module is populated **L-L-L-N**. **(TCB: confirm the
 bistable part's 25 ms pulse energy against the 5 V rail with two channels pulsed
 inside one ESPHome loop iteration.)**
+
+**Consequence of the pull-downs, and it is a real one:** across a *warm* reset — an
+OTA update, a watchdog reset, the restart button — the driver pads return to their
+reset default (input, no drive) for a few hundred milliseconds, so every coil-held
+channel genuinely opens and re-closes. That is the correct and intended behaviour;
+it is what "fail-open" means. Its side effect is that a fridge or an AC downstream of
+a coil-held channel can be pushed into its compressor restart lockout (~3 minutes) by
+a firmware update. Schedule OTA windows accordingly, and see `runbook.md` §0.3.
 
 ### 3.3 The socket trap — read this
 
