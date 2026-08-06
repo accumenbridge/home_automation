@@ -46,9 +46,16 @@ PARTITION_KINDS = frozenset({"solid", "thin", "open"})
 _RELAY_KINDS = frozenset({"latching", "non_latching"})
 _RESTORE_MODES = frozenset({"sense_actual", "always_off", "restore_last"})
 
-#: Load kinds that must never come back on by themselves.  Mirrors
-#: ``sim.devices.base.HEATING_LOADS`` for the same reason as the device types.
-_HEATING_KINDS = frozenset({"geyser", "pump", "motor", "ac"})
+#: Load kinds whose unattended start can injure someone or start a fire.  There
+#: is no override for these.  Mirrors ``sim.devices.base.FAIL_OPEN_LOADS`` as
+#: plain strings, for the same reason as the device types.
+_FAIL_OPEN_KINDS = frozenset({"geyser", "pump", "motor", "barrier"})
+
+#: Load kinds that come up off by default but where resuming is a defensible
+#: install choice.  Opting out requires stating a reason in
+#: ``allow_restore_on_power``, exactly as ``RelayChannel`` demands.
+#: Mirrors ``sim.devices.base.DEFAULT_OFF_LOADS``.
+_DEFAULT_OFF_KINDS = _FAIL_OPEN_KINDS | {"ac", "pooja_lamp"}
 
 
 class HouseConfigError(ValueError):
@@ -353,11 +360,11 @@ def _check_channels(
             problems.append(
                 f"device {device!r} relay {index}: restore_mode {restore!r} invalid"
             )
+        # RelayChannel refuses these at construction; catching them here means a
+        # bad house file fails at load time with a readable message instead of
+        # deep inside device construction.
         kind = channel.get("load_kind")
-        if kind in _HEATING_KINDS:
-            # RelayChannel refuses this at construction; catching it here means
-            # a bad house file fails at load time with a readable message
-            # instead of deep inside device construction.
+        if kind in _FAIL_OPEN_KINDS:
             if relay_kind != "non_latching":
                 problems.append(
                     f"device {device!r} relay {index}: a {kind} must be on a "
@@ -366,7 +373,20 @@ def _check_channels(
             if restore != "always_off":
                 problems.append(
                     f"device {device!r} relay {index}: a {kind} must use "
-                    "restore_mode always_off"
+                    "restore_mode always_off; there is no override for a load "
+                    "that can injure or ignite"
+                )
+            if channel.get("allow_restore_on_power"):
+                problems.append(
+                    f"device {device!r} relay {index}: a {kind} may never set "
+                    "allow_restore_on_power"
+                )
+        elif kind in _DEFAULT_OFF_KINDS and restore != "always_off":
+            if not channel.get("allow_restore_on_power"):
+                problems.append(
+                    f"device {device!r} relay {index}: a {kind} with "
+                    f"restore_mode {restore!r} must state why in "
+                    "allow_restore_on_power"
                 )
     return problems
 

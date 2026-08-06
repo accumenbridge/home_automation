@@ -37,7 +37,15 @@ __all__ = [
     "DeviceInfo",
     "APIServer",
     "APIClient",
+    "esphome_object_id",
+    "EntityNamingError",
+    "AIOESPHOMEAPI_BACKOFF",
 ]
+
+#: aioesphomeapi retries at ``round(min(1.8 ** min(tries, 10), 60))`` seconds.
+#: Reproduced rather than invented, so a reconnect scenario measures the delay
+#: the hub will really wait rather than one we found convenient.
+AIOESPHOMEAPI_BACKOFF = (2.0, 3.0, 6.0, 10.0, 19.0, 34.0, 60.0)
 
 
 class Unavailable:
@@ -102,6 +110,34 @@ class EntityKind(str, Enum):
     VALVE = "valve"
 
 
+def esphome_object_id(name: str) -> str:
+    """Derive an object_id from an entity name exactly as ESPHome does.
+
+    ESPHome has no ``object_id:`` key: the object_id is sanitised from ``name``
+    one character at a time -- space becomes underscore, A-Z become lowercase,
+    anything else becomes an underscore -- and ``id:`` never crosses the wire.
+    So the name a customer sees *is* the wire identity, which is why Veyviz
+    firmware uses fixed canonical English names on the device and does the
+    friendly per-room naming in the hub. Per-install names would mean per-install
+    object_ids, and nothing downstream could be diffed against a manifest.
+    """
+    out = []
+    for char in name:
+        if char == " ":
+            out.append("_")
+        elif "A" <= char <= "Z":
+            out.append(char.lower())
+        elif char.islower() or char.isdigit():
+            out.append(char)
+        else:
+            out.append("_")
+    return "".join(out)
+
+
+class EntityNamingError(ValueError):
+    """An object_id that real ESPHome would not produce from the given name."""
+
+
 def entity_key(object_id: str, kind: EntityKind) -> int:
     """Stable 32-bit entity key.
 
@@ -128,6 +164,7 @@ class Entity:
     kind: EntityKind
     state: Any = UNAVAILABLE
     device_class: Optional[str] = None
+    state_class: Optional[str] = None
     unit_of_measurement: Optional[str] = None
     accuracy_decimals: Optional[int] = None
     icon: Optional[str] = None
@@ -187,6 +224,7 @@ class Entity:
         }
         for attr in (
             "device_class",
+            "state_class",
             "unit_of_measurement",
             "accuracy_decimals",
             "icon",
@@ -433,7 +471,7 @@ class APIClient:
         *,
         clock: Any = None,
         encryption_key: Optional[str] = None,
-        reconnect_backoff: Iterable[float] = (1.0, 2.0, 4.0, 8.0, 15.0),
+        reconnect_backoff: Iterable[float] = AIOESPHOMEAPI_BACKOFF,
     ) -> None:
         self.server = server
         self.clock = clock
@@ -539,6 +577,13 @@ class APIClient:
     def _on_dropped(self, reason: str) -> None:
         self.drop_count += 1
         self.last_drop_reason = reason
+        # Every cached value is now a guess. From this side a radio drop (chip
+        # alive, relay genuinely still closed) and a power loss (contact open)
+        # are indistinguishable -- and that is exactly the discrimination that
+        # decides whether the hub believes a 3 kW element is drawing current.
+        # Silence beats a wrong number on the hub's side of the wire too.
+        for object_id in self.states:
+            self.states[object_id] = UNAVAILABLE
         self._set_state(ConnectionState.DISCONNECTED)
         if self._auto_reconnect and self.clock is not None:
             self._schedule_retry()

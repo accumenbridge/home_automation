@@ -52,29 +52,59 @@ TYPICAL_INRUSH = {
 }
 
 
-def _resolve_load_kind(value: Any) -> Any:
-    """Coerce a load-kind string into :class:`sim.devices.base.LoadKind`.
+_LOAD_KIND_CLASS: Any = None
+_LOAD_KIND_LOOKED_UP = False
+
+
+def _load_kind_class() -> Any:
+    """Fetch ``sim.devices.base.LoadKind``, or ``None`` if it is unavailable.
 
     Imported lazily and defensively on purpose.  The world model must not
     depend on the device layer at import time -- ``sim.devices`` imports every
-    device module, and every device module imports the world -- so the enum is
-    fetched when a load is actually constructed, by which point both packages
-    are loaded.  If the device package is not importable (world-only unit
-    tests), the string is kept, which compares equal to the enum member anyway
-    because ``LoadKind`` is a ``str`` enum.
+    device module and every device module imports the world -- so the enum is
+    fetched the first time a load is constructed, by which point both packages
+    are loaded.
+
+    The retry is not superstition: importing ``sim.devices.base`` runs the
+    package ``__init__`` first, and if that ``__init__`` fails partway (a
+    half-built tree during development) it has *already* cached
+    ``sim.devices.base`` in ``sys.modules`` on its way past.  A second attempt
+    therefore finds the real module -- and finding the real one matters,
+    because a second copy of the enum would not be identical to the members
+    the devices compare against.
+    """
+    global _LOAD_KIND_CLASS, _LOAD_KIND_LOOKED_UP
+    if not _LOAD_KIND_LOOKED_UP:
+        _LOAD_KIND_LOOKED_UP = True
+        for _attempt in range(2):
+            try:
+                from sim.devices.base import LoadKind  # noqa: PLC0415
+
+                _LOAD_KIND_CLASS = LoadKind
+                break
+            except Exception:
+                continue
+    return _LOAD_KIND_CLASS
+
+
+def _resolve_load_kind(value: Any) -> Any:
+    """Coerce a load-kind string into the device layer's ``LoadKind``.
+
+    When the device layer is not importable at all -- a world-only unit test --
+    the string is kept.  It compares equal to the enum member anyway, because
+    ``LoadKind`` is a ``str`` enum.
     """
     if value is None:
-        return _KindString("other")
+        value = "other"
     if not isinstance(value, str):
         return value
-    try:
-        from sim.devices.base import LoadKind  # noqa: PLC0415 - see docstring
-    except Exception:
-        return _KindString(value)
-    try:
-        return LoadKind(value)
-    except ValueError:
-        return _KindString(value)
+    kind_class = _load_kind_class()
+    if kind_class is not None:
+        try:
+            return kind_class(value)
+        except ValueError:
+            pass
+    return _KindString(value)
 
 
 class _KindString(str):
@@ -130,10 +160,14 @@ class Load:
     #: Set by an owning appliance (an AC unit) instead of an internal thermostat.
     external_compressor: bool = False
     energy_wh: float = 0.0
-    #: Set every tick from the supply; a closed relay on a dead grid draws zero.
-    supplied: bool = True
-    voltage: float = 230.0
     compressor_on: bool = False
+    #: Fallbacks used when the load is not attached to a grid (unit tests).
+    _supplied: bool = True
+    _voltage: float = 230.0
+    #: Set by the world; makes supply and voltage live rather than sampled once
+    #: per physics tick.  A device reading a load one second after an outage
+    #: must see the outage, even in a scenario whose world tick is 300 s.
+    _grid: Any = field(default=None, repr=False, compare=False)
 
     #: Sampling interval for the duty-cycle history, seconds.
     history_resolution_s: float = 60.0
@@ -160,6 +194,28 @@ class Load:
                 self.compressor_on = True
 
     # ------------------------------------------------------------------ state
+
+    @property
+    def supplied(self) -> bool:
+        """Is there a live supply behind this load right now?"""
+        if self._grid is not None:
+            return self._grid.supply_present
+        return self._supplied
+
+    @supplied.setter
+    def supplied(self, value: bool) -> None:
+        self._supplied = bool(value)
+
+    @property
+    def voltage(self) -> float:
+        """Supply voltage at the load's terminals."""
+        if self._grid is not None:
+            return self._grid.voltage
+        return self._voltage
+
+    @voltage.setter
+    def voltage(self, value: float) -> None:
+        self._voltage = float(value)
 
     @property
     def has_compressor(self) -> bool:

@@ -18,6 +18,7 @@ clock.  One tick, one ordering, no hidden coupling between subsystems:
 
 from __future__ import annotations
 
+import inspect
 import random
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -88,7 +89,10 @@ class World:
         self.loads = self._build_loads()
         self.ac_units = self._build_ac_units()
         self.grid = self._build_grid()
+        for load in self.loads.values():
+            load._grid = self.grid
         self.tank = self._build_tank()
+        self._pump_load = self._find_pump_load()
         self.occupancy = self._build_occupancy()
         #: Same object as ``occupancy.people``; the contract names both.
         self.people = self.occupancy.people
@@ -182,6 +186,29 @@ class World:
     def _build_tank(self) -> Tank:
         return Tank(**dict(self.config.get("tank") or {}))
 
+    def _find_pump_load(self) -> Optional[Load]:
+        """The load whose motor lifts water into the tank, if there is one."""
+        for spec in (self.config.get("devices") or {}).values():
+            name = (spec or {}).get("pump_load")
+            if name in self.loads:
+                return self.loads[name]
+        for load in self.loads.values():
+            if load.kind == "pump":
+                return load
+        return None
+
+    def _sync_pump(self) -> None:
+        """Keep the tank's contactor state equal to the pump motor's state.
+
+        An energised pump motor *is* a running pump, so the two cannot be
+        allowed to disagree.  Note what this does not do: it never refuses a
+        command.  The utility node's dry-run and overflow interlocks decide
+        whether the motor is energised at all, and they can only be shown to
+        work if the world would otherwise have obeyed.
+        """
+        if self._pump_load is not None:
+            self.tank.pump_running = self._pump_load.active
+
     def _build_occupancy(self) -> Occupancy:
         occupancy = Occupancy(self.clock, self.rooms, rng=self.rng)
         for name, spec in (self.config.get("people") or {}).items():
@@ -259,6 +286,7 @@ class World:
     def set_load(self, name: str, on: bool) -> None:
         """Energise or de-energise a load.  Called by relay channels."""
         self.load(name).mark_switched(bool(on))
+        self._sync_pump()
 
     def total_power_w(self) -> float:
         """Instantaneous demand of the whole house, watts."""
@@ -351,12 +379,6 @@ class World:
         outdoor_c = self.weather.temperature_at(midpoint)
         outdoor_rh = self.weather.humidity_at(midpoint)
 
-        # Supply first: an appliance's thermostat cannot run a compressor the
-        # grid is not feeding, so the AC units need this already refreshed.
-        supplied = self.grid.supply_present
-        for load in self.loads.values():
-            load.supplied = supplied
-
         for unit in self.ac_units.values():
             room = self.rooms.get(unit.room)
             unit.step(dt, room.temperature if room is not None else outdoor_c)
@@ -368,12 +390,11 @@ class World:
 
         total_w = sum(load.power_w for load in self.loads.values())
         self.grid.step(dt, total_w)
-        voltage = self.grid.voltage
         for load in self.loads.values():
-            load.voltage = voltage
             load.step_energy(dt)
         self._total_w = total_w
 
+        self._sync_pump()
         self.tank.step(dt)
 
         for room in self.rooms.values():
@@ -396,9 +417,10 @@ class World:
     def resolve(self, path: str) -> Any:
         """Read a dotted path into the world, e.g. ``rooms.bed1.temperature``.
 
-        Zero-argument callables at the end of a path are invoked, so
-        ``total_power_w`` and ``rooms.bed1.temperature`` both read naturally in
-        a scenario file.
+        A callable at the end of a path is invoked only if it needs no
+        arguments, so ``total_power_w`` reads as a value while
+        ``loads.fridge.duty_cycle_window`` comes back as something the caller
+        can still parameterise.
         """
         node: Any = self
         walked: List[str] = []
@@ -413,7 +435,7 @@ class World:
                 raise KeyError(
                     f"world path {path!r} has nothing at {'.'.join(walked)!r}"
                 ) from None
-        if callable(node):
+        if callable(node) and _takes_no_arguments(node):
             node = node()
         return node
 
@@ -444,3 +466,16 @@ class World:
             f"<World {self.config.get('name', 'house')!r} at {self.clock.now:%H:%M:%S} "
             f"{self.total_power_w():.0f}W>"
         )
+
+
+def _takes_no_arguments(target: Any) -> bool:
+    try:
+        signature = inspect.signature(target)
+    except (TypeError, ValueError):  # pragma: no cover - builtins
+        return False
+    return all(
+        parameter.default is not inspect.Parameter.empty
+        or parameter.kind
+        in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        for parameter in signature.parameters.values()
+    )

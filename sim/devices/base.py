@@ -47,6 +47,7 @@ __all__ = [
     "WallSwitchInput",
     "VirtualDevice",
     "UnsafeChannelConfig",
+    "ESPHOME_DEFAULT_REBOOT_TIMEOUT_S",
 ]
 
 #: ESPHome default; also the Veyviz firmware version string under test.
@@ -62,6 +63,14 @@ TRIPLE_FLIP_COUNT = 3
 
 #: GPIO debounce on wall switch inputs.
 WALL_SWITCH_DEBOUNCE_S = 0.040
+
+#: ESPHome's ``api: reboot_timeout:`` default. A stock node reboots itself when
+#: no API client has connected for fifteen minutes -- which quietly contradicts
+#: rule 2, since a hub outage longer than that would have every node in the
+#: house rebooting on a loop. Veyviz firmware must set ``reboot_timeout: 0s``,
+#: and the simulator defaults to disabled to match. Scenarios can set the stock
+#: value to prove the config is load-bearing rather than decorative.
+ESPHOME_DEFAULT_REBOOT_TIMEOUT_S = 15 * 60
 
 
 class UnsafeChannelConfig(ValueError):
@@ -466,8 +475,17 @@ class VirtualDevice:
         self.boot_time = self.clock.now
         self.boot_count = 0
         #: ESPHome's ``status_led`` component -- no entity, just an LED.
-        #: "ok" (solid), "warning" (slow blink), "error" (fast blink).
-        self.status_led = "error"
+        #: Real behaviour: dark when healthy, slow blink on a warning, fast
+        #: blink on an error. "No API client connected" counts as a warning, so
+        #: a real unit blinks for the whole time the hub is down -- worth
+        #: knowing before a customer reports every node "flashing".
+        self.status_led = "fast_blink"
+        #: Seconds with no API client before the node reboots itself.
+        #: 0 disables, which is what Veyviz firmware must configure.
+        self.api_reboot_timeout = float(
+            self.config.get("api_reboot_timeout", 0.0)
+        )
+        self._clientless_for = 0.0
         #: Radio state.  Independent of ``powered``: WiFi can drop while the
         #: chip runs perfectly well, which is exactly the case that matters.
         self.wifi_up = True
@@ -602,7 +620,7 @@ class VirtualDevice:
         self.booted = True
         self.boot_count += 1
         self.boot_time = self.clock.now
-        self.status_led = "warning"
+        self.status_led = "slow_blink"
 
         for channel in self.channels.values():
             if channel.relay_kind is RelayKind.NON_LATCHING:
@@ -627,7 +645,7 @@ class VirtualDevice:
 
         if self.wifi_up:
             self.api.link_up = True
-            self.status_led = "ok"
+            self.status_led = "off" if self.api.client_count else "slow_blink"
             self.api.entity("wifi_signal").publish(self.wifi_rssi)
         else:
             self.api.link_up = False
@@ -650,7 +668,7 @@ class VirtualDevice:
             return
         self.powered = False
         self.booted = False
-        self.status_led = "off"
+        self.status_led = "unpowered"
         if self._tick_handle is not None:
             self.clock.cancel(self._tick_handle)
             self._tick_handle = None
@@ -739,7 +757,7 @@ class VirtualDevice:
         self.wifi_up = False
         self.api.link_up = False
         self.api.drop_all(reason)
-        self.status_led = "warning"
+        self.status_led = "slow_blink"
         if self.booted:
             self.api.entity("wifi_signal").publish(UNAVAILABLE)
         self.log_event("device.wifi_down", device=self.name, reason=reason)
@@ -753,7 +771,7 @@ class VirtualDevice:
             self.wifi_rssi = rssi
         self.api.link_up = True
         if self.booted:
-            self.status_led = "ok"
+            self.status_led = "off" if self.api.client_count else "slow_blink"
             self.api.entity("wifi_signal").publish(self.wifi_rssi)
         self.log_event("device.wifi_up", device=self.name)
 
@@ -766,6 +784,17 @@ class VirtualDevice:
         self.api.entity("uptime").publish(
             round((self.clock.now - self.boot_time).total_seconds(), 0)
         )
+        if self.api.client_count:
+            self._clientless_for = 0.0
+            self.status_led = "off" if self.wifi_up else "slow_blink"
+        else:
+            self._clientless_for += dt
+            self.status_led = "slow_blink"
+            if 0 < self.api_reboot_timeout <= self._clientless_for:
+                self._clientless_for = 0.0
+                self.log_event("device.api_reboot_timeout", device=self.name)
+                self.reboot(reason="api_reboot_timeout")
+                return
         self.on_tick(dt)
 
     def on_tick(self, dt: float) -> None:

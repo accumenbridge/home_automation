@@ -274,6 +274,12 @@ devices:
         relay_kind: latching
         restore_mode: sense_actual
         wall_switch: true
+        # A lamp that was lit before a two-hour KSEB cut is expected to be lit
+        # after it; a shrine going dark because the grid blinked is the failure
+        # the customer notices. Five watts of LED cannot ignite anything, so
+        # the reason is stated here and the channel keeps its contact.
+        allow_restore_on_power: >-
+          a pooja lamp that was lit before an outage must be lit after it
 
   sw_bed1:
     type: switch4
