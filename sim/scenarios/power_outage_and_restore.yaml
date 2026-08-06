@@ -1,0 +1,229 @@
+# A geyser must never re-energise itself when power comes back.
+#
+# The scenario runs the whole shape of an ordinary KSEB evening: loads switched
+# on, the supply gone, the inverter picking the house up, and then the mains
+# returning.  Three separate facts have to hold across that, and they pull in
+# different directions -- which is why they are worth one scenario rather than
+# three:
+#
+#   * a 3 kW heating element on a fail-open contactor comes back OFF, always;
+#   * a 5 W lamp on a latching relay comes back ON, because the installer stated
+#     a reason for it to;
+#   * the mains-side voltage sense reads a true 0.0 V while the inverter carries
+#     the house, and the meters go UNAVAILABLE on the inverter's modified sine
+#     while still publishing current.
+#
+# If all three came out the same way, the wiring rules would not be doing any
+# work.
+name: power_outage_and_restore
+description: >-
+  A geyser stays off through an outage and a restore; a pooja lamp comes back;
+  the DB module tells the difference between mains and inverter.
+house: default
+start: "2025-06-01 05:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "05:30"
+    action: switch.turn_on
+    target: light_living
+  - at: "05:30"
+    action: switch.turn_on
+    target: pooja_lamp
+  - at: "06:00"
+    action: switch.turn_on
+    target: geyser
+  - at: "06:30"
+    action: power.outage
+  - at: "06:35"
+    action: power.inverter_on
+  - at: "08:00"
+    action: power.restore
+  # A warm restart with the supply up: the OTA case. The coil never loses power
+  # here, so the physics that opened the contactor during the outage does not
+  # help, and restore_mode is the only thing standing between a firmware update
+  # and a 3 kW element coming back on by itself.
+  - at: "08:30"
+    action: switch.turn_on
+    target: geyser
+  - at: "09:00"
+    action: device.reboot
+    target: db
+
+assertions:
+  # --- while the supply is up ------------------------------------------------
+  - at: "06:29"
+    entity: geyser
+    state: "on"
+    because: >-
+      The 06:00 command must actually have closed the contactor, or everything
+      after this proves only that a geyser which was never on stayed off.
+
+  - at: "06:29"
+    world: "loads.geyser.on"
+    state: true
+    because: >-
+      Load.on means current is flowing. With the supply present and the contact
+      closed, the element is drawing its 3 kW.
+
+  # --- dark: no mains, no inverter yet ---------------------------------------
+  - at: "06:31"
+    entity: light_living
+    unavailable: true
+    because: >-
+      The nodes are powered from the circuits they switch, so a whole-house
+      outage takes the ESP32 with it. A dead node reports nothing; it does not
+      carry its last value forward as though it were fresh.
+
+  - at: "06:31"
+    world: "loads.light_living.on"
+    state: false
+    because: >-
+      The latching relay's contact survived the cut, but no supply means no
+      current. Contact position and current flow are different facts, and the
+      light is genuinely off.
+
+  - at: "06:31"
+    world: "grid.supply_present"
+    state: false
+    because: >-
+      Nothing is energising the house between the outage and the inverter
+      changeover, which is the precondition the next three assertions read.
+
+  # --- carried by the inverter ----------------------------------------------
+  - at: "06:36"
+    entity: db.grid_voltage
+    approx: 0.0
+    tol: 0.001
+    because: >-
+      The mains sense sits before the inverter changeover, on the utility side.
+      Zero volts there is a measurement of a dead feed, not an absence of one,
+      so it is a number and never UNAVAILABLE. This disagreement with the
+      meters -- load flowing, mains dead -- is the only observable that tells
+      the hub the house is on battery.
+
+  - at: "06:36"
+    entity: db.grid_frequency
+    unavailable: true
+    because: >-
+      Frequency is a property of a waveform and there is no waveform on the
+      mains side to have one. Publishing 0.0 Hz would be indistinguishable from
+      a zero-cross detector with a cut track.
+
+  - at: "06:36"
+    entity: db.meter_a_voltage
+    unavailable: true
+    because: >-
+      A BL0940 integrates assuming a sinusoid. Fed the inverter's modified sine
+      its voltage register is wrong by a load-dependent margin, so the honest
+      output is no output (docs/calibration.md 1.9).
+
+  - at: "06:36"
+    entity: db.meter_a_current
+    min: 0.01
+    because: >-
+      Current sensing survives a modified sine wave. A meter that went fully
+      silent under the inverter would be hiding a measurement it can still
+      trust, and the hub needs it to see that the house is drawing load at all.
+
+  - at: "06:36"
+    entity: light_living
+    state: "on"
+    because: >-
+      A bistable relay holds its contact through a power cut and SENSE_ACTUAL
+      reads that contact back at boot. The customer left the light on; the
+      light is on. This is the reason latching relays are fitted to lighting.
+
+  - at: "06:36"
+    entity: geyser
+    state: "off"
+    because: >-
+      PO_OFF policy. The contactor dropped out with the supply and ALWAYS_OFF
+      kept it open through the reboot, so a 3 kW element does not come back
+      alive in an empty bathroom just because the inverter did.
+
+  # --- mains back ------------------------------------------------------------
+  - at: "08:01"
+    entity: geyser
+    state: "off"
+    because: >-
+      PO_OFF policy again, now across a mains restore -- a geyser must never
+      self-start. Somebody has to ask for hot water.
+
+  - at: "08:01"
+    world: "loads.geyser.on"
+    state: false
+    because: >-
+      Not one watt through the element. The relay's reported state and the
+      world's electrical truth must agree, or the entity is reporting an
+      intention rather than a fact.
+
+  - at: "08:01"
+    event: relay.changed
+    where: {load: geyser}
+    count: 1
+    because: >-
+      Exactly one geyser relay change up to here: the 06:00 command. The outage
+      opened the contactor as physics, with no firmware involved, and the
+      restore must not close it. A second event here is the geyser switching
+      itself on.
+
+  # --- warm restart with the supply up (the OTA case) ------------------------
+  - at: "08:31"
+    entity: geyser
+    state: "on"
+    because: >-
+      Somebody asked for hot water, so the element is genuinely running. Without
+      this the reboot assertions below would prove only that a geyser which was
+      already off stayed off.
+
+  - at: "09:01"
+    entity: geyser
+    state: "off"
+    because: >-
+      This is the leg that makes ALWAYS_OFF load-bearing rather than decorative.
+      A firmware update reboots the node while the house still has power, so the
+      contactor coil never drops out and none of the outage physics applies --
+      restore_mode is the only thing deciding, and it must decide off. A geyser
+      that survives an OTA is a geyser that heats an empty tank overnight
+      because we shipped an update.
+
+  - at: "09:01"
+    world: "loads.geyser.on"
+    state: false
+    because: >-
+      And no current with it. The reported state and the electrical truth have to
+      agree here too, or the entity is reporting an intention rather than a fact.
+
+  - at: "08:01"
+    entity: pooja_lamp
+    state: "on"
+    because: >-
+      The one DEFAULT_OFF load that is allowed to resume, because the house file
+      states why in allow_restore_on_power. A shrine going dark because the grid
+      blinked is the failure the customer notices, and five watts of LED cannot
+      ignite anything.
+
+  - at: "08:01"
+    entity: db.grid_voltage
+    min: 200.0
+    because: >-
+      The mains sense is reading the utility feed again. Anything below this and
+      the changeover has not actually transferred back.
+
+  - at: "08:01"
+    entity: db.grid_frequency
+    approx: 50.0
+    tol: 0.01
+    because: >-
+      There is a waveform on the mains side once more, so frequency is a
+      measurable quantity again rather than an unknown.
+
+  - at: "08:01"
+    entity: db.meter_a_voltage
+    min: 200.0
+    because: >-
+      Back on a clean sinusoid the BL0940 can be trusted again, so the reading
+      returns rather than staying latched at UNAVAILABLE.

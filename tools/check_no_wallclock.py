@@ -1,0 +1,350 @@
+#!/usr/bin/env python3
+"""Fail the build if simulation code reaches for real time or unseeded randomness.
+
+Rule 1 of the Veyviz build contract says every instant in the simulator comes
+from :class:`sim.clock.VirtualClock` and every random draw comes from a seeded
+:class:`random.Random`.  That rule is not a style preference: a scenario that
+sleeps takes ninety real days to simulate ninety days, and a scenario that reads
+``datetime.now()`` passes in June and fails in December.  Either one turns a
+regression test into a coin toss, and a coin toss cannot gate a release.
+
+The check is syntactic, done with :mod:`ast` rather than with a regular
+expression, so ``time.sleep`` inside a docstring or a comment is not a hit and
+``t.sleep`` behind ``import time as t`` is.  Import aliases are resolved, so all
+of these are caught::
+
+    import time; time.sleep(1)
+    import time as t; t.sleep(1)
+    from time import sleep; sleep(1)
+    from datetime import datetime; datetime.now()
+    import datetime; datetime.datetime.utcnow()
+    from datetime import date; date.today()
+    import random; random.random()
+
+What is deliberately *not* flagged:
+
+* ``random.Random(seed)`` -- constructing a seeded generator is the sanctioned
+  way to get randomness.  ``random.Random()`` with no seed still is a hit,
+  because an unseeded generator reproduces nothing.
+* Anything under ``tools/``.  This directory is developer tooling that runs on a
+  real machine at a real moment; it is not part of the simulation.
+* Any line carrying ``# noqa: wallclock``.  The escape hatch exists so that a
+  deliberate, explained exception is visible in the diff rather than hidden in a
+  lint config.
+
+Usage::
+
+    python tools/check_no_wallclock.py [PATH ...]
+
+Exits 0 when clean, 1 when anything is flagged or a file will not parse.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+__all__ = [
+    "Violation",
+    "NOQA_MARKER",
+    "check_source",
+    "check_file",
+    "check_paths",
+    "main",
+]
+
+#: Repository root, derived from this file so the checker works from any cwd.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+#: Directories scanned when no paths are given on the command line.
+DEFAULT_ROOTS: Tuple[str, ...] = ("sim", "tools")
+
+#: Directories whose findings are reported but not treated as failures.  Tooling
+#: legitimately runs in real time; the simulator never does.
+EXEMPT_DIRS: Tuple[str, ...] = ("tools",)
+
+#: Suppression marker.  Must appear on one of the lines the call spans.
+NOQA_MARKER = "# noqa: wallclock"
+
+#: Directory names never worth walking into.
+SKIP_DIRS = frozenset(
+    {"__pycache__", ".git", ".venv", "venv", "node_modules", ".pytest_cache"}
+)
+
+#: ``(owner, attribute)`` pairs that read real time.  Matched against the *last
+#: two* segments of the fully resolved dotted name, so ``datetime.datetime.now``
+#: and ``datetime.now`` are the same finding.
+BANNED_PAIRS: Dict[Tuple[str, str], str] = {
+    ("time", "sleep"): "blocks the process; advance the VirtualClock instead",
+    ("time", "time"): "reads the wall clock; use clock.now / clock.monotonic",
+    ("time", "monotonic"): "reads the host clock; use clock.monotonic",
+    ("time", "monotonic_ns"): "reads the host clock; use clock.monotonic",
+    ("time", "time_ns"): "reads the wall clock; use clock.now",
+    ("time", "perf_counter"): "reads the host clock; use clock.monotonic",
+    ("datetime", "now"): "reads the wall clock; use clock.now",
+    ("datetime", "utcnow"): "reads the wall clock; use clock.now",
+    ("datetime", "today"): "reads the wall clock; use clock.now",
+    ("date", "today"): "reads the wall calendar; use clock.now.date()",
+}
+
+#: The only member of :mod:`random` a simulation module may call directly.
+ALLOWED_RANDOM_ATTR = "Random"
+
+
+@dataclass(frozen=True)
+class Violation:
+    """One flagged call site."""
+
+    path: Path
+    line: int
+    col: int
+    expression: str
+    reason: str
+
+    def render(self, root: Optional[Path] = None) -> str:
+        """``path:line:col: <call> -- <reason>``, the shape editors jump to."""
+        shown: Path | str = self.path
+        if root is not None:
+            try:
+                shown = self.path.relative_to(root)
+            except ValueError:
+                shown = self.path
+        return f"{shown}:{self.line}:{self.col + 1}: {self.expression} -- {self.reason}"
+
+
+def _dotted_name(node: ast.AST) -> Optional[str]:
+    """``a.b.c`` for a Name/Attribute chain, or ``None`` for anything else.
+
+    A call on a subscript or a function result (``clients[0].now()``) has no
+    static dotted name, and guessing one would produce false positives on code
+    that never touched the module in question.
+    """
+    parts: List[str] = []
+    current = node
+    while isinstance(current, ast.Attribute):
+        parts.append(current.attr)
+        current = current.value
+    if not isinstance(current, ast.Name):
+        return None
+    parts.append(current.id)
+    return ".".join(reversed(parts))
+
+
+class _Checker(ast.NodeVisitor):
+    """Collects import aliases, then judges every call against them."""
+
+    def __init__(self, path: Path, lines: Sequence[str]) -> None:
+        self.path = path
+        self.lines = lines
+        self.violations: List[Violation] = []
+        #: local name -> canonical dotted path it stands for.
+        self.aliases: Dict[str, str] = {}
+
+    # ------------------------------------------------------------- imports
+
+    def visit_Import(self, node: ast.Import) -> None:
+        for alias in node.names:
+            local = alias.asname or alias.name.split(".")[0]
+            target = alias.name if alias.asname else alias.name.split(".")[0]
+            self.aliases[local] = target
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        # A relative import cannot reach the stdlib, so it is never interesting.
+        if node.level == 0 and node.module:
+            for alias in node.names:
+                local = alias.asname or alias.name
+                self.aliases[local] = f"{node.module}.{alias.name}"
+        self.generic_visit(node)
+
+    # --------------------------------------------------------------- calls
+
+    def visit_Call(self, node: ast.Call) -> None:
+        dotted = _dotted_name(node.func)
+        if dotted is not None:
+            canonical = self._canonicalise(dotted)
+            self._judge(node, dotted, canonical)
+        self.generic_visit(node)
+
+    def _canonicalise(self, dotted: str) -> str:
+        """Rewrite the leading segment through the import aliases."""
+        head, _, tail = dotted.partition(".")
+        target = self.aliases.get(head)
+        if target is None:
+            return dotted
+        return f"{target}.{tail}" if tail else target
+
+    def _judge(self, node: ast.Call, written: str, canonical: str) -> None:
+        segments = canonical.split(".")
+        expression = f"{written}(...)"
+
+        if len(segments) >= 2:
+            pair = (segments[-2], segments[-1])
+            reason = BANNED_PAIRS.get(pair)
+            if reason is not None:
+                self._flag(node, expression, reason)
+                return
+
+        if segments[0] == "random" and len(segments) >= 2:
+            attribute = segments[1]
+            if attribute != ALLOWED_RANDOM_ATTR:
+                self._flag(
+                    node,
+                    expression,
+                    "uses the shared unseeded random module; draw from "
+                    "world.rng (a seeded random.Random) instead",
+                )
+            elif not node.args and not node.keywords:
+                self._flag(
+                    node,
+                    expression,
+                    "constructs an unseeded Random; pass an explicit seed so the "
+                    "run reproduces",
+                )
+
+    # -------------------------------------------------------------- output
+
+    def _flag(self, node: ast.Call, expression: str, reason: str) -> None:
+        if self._suppressed(node):
+            return
+        self.violations.append(
+            Violation(
+                path=self.path,
+                line=node.lineno,
+                col=node.col_offset,
+                expression=expression,
+                reason=reason,
+            )
+        )
+
+    def _suppressed(self, node: ast.Call) -> bool:
+        """Does any line this call spans carry the escape hatch?"""
+        first = node.lineno
+        last = node.end_lineno or node.lineno
+        for number in range(first, last + 1):
+            if 1 <= number <= len(self.lines):
+                if NOQA_MARKER in self.lines[number - 1]:
+                    return True
+        return False
+
+
+def check_source(source: str, path: Path) -> List[Violation]:
+    """Every violation in one module's source text.
+
+    Raises:
+        SyntaxError: if the source will not parse.  A file that cannot be parsed
+            cannot be cleared, so the caller must treat it as a failure rather
+            than as an empty result.
+    """
+    tree = ast.parse(source, filename=str(path))
+    checker = _Checker(path, source.splitlines())
+    checker.visit(tree)
+    return checker.violations
+
+
+def _is_exempt(path: Path) -> bool:
+    try:
+        relative = path.resolve().relative_to(REPO_ROOT)
+    except ValueError:
+        return False
+    return bool(relative.parts) and relative.parts[0] in EXEMPT_DIRS
+
+
+def check_file(path: Path) -> Tuple[List[Violation], Optional[str]]:
+    """``(violations, error)`` for one file.  Exempt files report nothing."""
+    try:
+        source = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [], f"{path}: cannot read: {exc}"
+    try:
+        found = check_source(source, path)
+    except SyntaxError as exc:
+        return [], f"{path}:{exc.lineno}: will not parse: {exc.msg}"
+    if _is_exempt(path):
+        return [], None
+    return found, None
+
+
+def _python_files(target: Path) -> List[Path]:
+    if target.is_file():
+        return [target] if target.suffix == ".py" else []
+    found: List[Path] = []
+    for candidate in sorted(target.rglob("*.py")):
+        if SKIP_DIRS.isdisjoint(candidate.parts):
+            found.append(candidate)
+    return found
+
+
+def check_paths(targets: Sequence[Path]) -> Tuple[List[Violation], List[str], int]:
+    """``(violations, errors, files_scanned)`` across every target."""
+    violations: List[Violation] = []
+    errors: List[str] = []
+    scanned = 0
+    for target in targets:
+        if not target.exists():
+            errors.append(f"{target}: no such file or directory")
+            continue
+        for path in _python_files(target):
+            scanned += 1
+            found, error = check_file(path)
+            violations.extend(found)
+            if error is not None:
+                errors.append(error)
+    return violations, errors, scanned
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="check_no_wallclock",
+        description=(
+            "Ban wall-clock reads, sleeps and unseeded randomness from the "
+            "simulator, so every scenario is reproducible and runs in "
+            "virtual time."
+        ),
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        type=Path,
+        help=f"files or directories to scan (default: {' '.join(DEFAULT_ROOTS)})",
+    )
+    parser.add_argument(
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="print nothing when the tree is clean",
+    )
+    args = parser.parse_args(argv)
+
+    targets = list(args.paths) or [REPO_ROOT / name for name in DEFAULT_ROOTS]
+    violations, errors, scanned = check_paths(targets)
+
+    for error in errors:
+        print(f"check_no_wallclock: {error}", file=sys.stderr)
+    for violation in violations:
+        print(violation.render(REPO_ROOT), file=sys.stderr)
+
+    if violations or errors:
+        print(
+            f"\ncheck_no_wallclock: {len(violations)} violation(s) and "
+            f"{len(errors)} unreadable file(s) across {scanned} file(s).\n"
+            "All simulated time comes from sim.clock.VirtualClock and all "
+            "randomness from a seeded random.Random -- a scenario that sleeps or "
+            "reads the host clock is not reproducible.\n"
+            f"If an exception is genuinely correct, put {NOQA_MARKER!r} on the "
+            "line and say why in a comment.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if not args.quiet:
+        print(f"check_no_wallclock: {scanned} file(s) clean.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

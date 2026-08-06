@@ -1,0 +1,162 @@
+# A locked house in the monsoon does not need anybody's help to grow mould.
+#
+# This is the physical precondition for the Guardian dry-cycle, and the whole
+# point of the scenario is that it is a *consequence* rather than a script.
+# Nothing here sets a humidity number.  The house starts at the comfortable
+# indoor RH the family left it at, every window and door is shut, the AC is off
+# because nobody is there to run it, and outside is a saturated south-west
+# monsoon airmass sitting between 85 % and 98 % RH for weeks on end.
+#
+# Infiltration does the rest.  A sealed Kerala house is not a sealed box; it
+# leaks through jambs, vents and the gap under a door at a few air changes a
+# day, and the room's moisture therefore relaxes exponentially toward outdoor
+# RH with a time constant of about five and a half hours.  Starting at 58 % with
+# a target near 90 %, it crosses 75 % before lunchtime on the first day and
+# never comes back down.  75 % is the number that matters because it is roughly
+# where the equilibrium moisture content of timber and plaster reaches the
+# threshold at which common indoor moulds germinate; a wardrobe of clothes in a
+# shut bedroom at 90 % RH for a fortnight is a claim on the family's insurance.
+#
+# What Phase 3 does with this -- run the bedroom AC in dry mode for an hour a
+# day on an empty house -- is a hub decision and is not in this file.  What this
+# file establishes is that the hub will have something real to react to, and
+# that the reaction is not being tested against a number the simulator was told
+# to produce.
+name: vacant_house_humidity_spike
+description: >-
+  A closed, unoccupied house under monsoon weather crosses 75 % indoor RH on
+  its own within hours, and keeps climbing, with nothing switched anywhere.
+house: vacant
+start: "2025-06-20 06:00"
+tick: 60
+seed: 0
+requires: []
+
+timeline:
+  - at: "D1 06:00"
+    action: log.mark
+    text: "the family has been in Dubai for eleven days; the house is shut"
+  - at: "D1 12:00"
+    action: log.mark
+    text: "midday, first day -- indoor RH has already crossed the mould line"
+  - at: "D3 06:00"
+    action: log.mark
+    text: "forty-eight hours later, still climbing, still nobody home"
+  - at: "D3 15:00"
+    action: log.mark
+    text: "warmest hour of the third day -- damp air at 29 C reads far worse"
+
+assertions:
+  # --- the house starts dry, so the crossing is a crossing ------------------
+  - at: "D1 06:00"
+    world: "rooms.living.humidity"
+    max: 60.0
+    because: >-
+      A scenario that starts above the threshold proves nothing about reaching
+      it. The family shut the door on a comfortable room, and every later
+      reading has to be measured against that, not against a house that was
+      already damp when the simulation began.
+
+  - at: "D1 06:00"
+    entity: presence_living.humidity
+    max: 60.0
+    because: >-
+      The sensor the hub will actually read agrees with the physics at the
+      start. If the two ever disagree the fault is in the node, and the only
+      way to know that is to check both ends of the run rather than only the
+      end that is supposed to be interesting.
+
+  - at: "D1 06:00"
+    world: "rooms.living.windows_open"
+    state: false
+    because: >-
+      The house is closed. An open window would ventilate the room toward
+      outdoor RH eight times faster and the result would be a statement about
+      an open window, not about a locked-up house -- which is the case the
+      Guardian product is sold for.
+
+  - at: "D1 06:00"
+    world: "loads.ac_bed1.on"
+    state: false
+    because: >-
+      Nothing is drying the air. The only appliance in this house that removes
+      moisture is the bedroom AC, and it is off because there is nobody to
+      switch it on. That absence is the reason the humidity goes anywhere.
+
+  # --- outside is where the water comes from --------------------------------
+  - at: "D1 12:00"
+    world: "weather.humidity"
+    min: 80.0
+    because: >-
+      The room is chasing outdoor air, so the outdoor figure is the cause and
+      belongs in the record. Peak south-west monsoon over Kochi sits in the
+      high eighties to high nineties for weeks; if this ever reads low, the
+      indoor result below is measuring something other than infiltration.
+
+  # --- the crossing itself ---------------------------------------------------
+  - at: "D1 12:00"
+    world: "rooms.living.humidity"
+    min: 75.0
+    because: >-
+      This is the whole precondition. Six hours after the family's last look at
+      the house, the living room is above the relative humidity at which timber
+      and plaster hold enough moisture for common indoor moulds to germinate.
+      The hub has a real, physically-caused signal to act on -- nobody wrote
+      75 into this simulation.
+
+  - at: "D1 12:00"
+    entity: presence_living.humidity
+    min: 75.0
+    because: >-
+      And the sensor sees it. The Guardian dry-cycle is triggered from an SHT4x
+      on a presence node, not from the room object, so the assertion that
+      matters to Phase 3 is the one made against the published entity.
+
+  - at: "D1 12:00"
+    world: "rooms.bed1.humidity"
+    min: 75.0
+    because: >-
+      It is not one room's quirk. The bedroom -- where the clothes and the
+      mattress are, and the room whose AC the dry-cycle would actually run --
+      crosses at the same time, because every room in a shut house is coupled
+      to the same outdoor air.
+
+  # --- and it does not come back down ----------------------------------------
+  - at: "D3 06:00"
+    world: "rooms.living.humidity"
+    min: 85.0
+    because: >-
+      Two days on, the room has all but equilibrated with the monsoon outside.
+      This is what makes the problem worth a product: it is not a spike that
+      passes overnight, it is a new steady state that the house will hold for
+      as long as the family is away.
+
+  - at: "D3 15:00"
+    world: "rooms.bed1.heat_index"
+    min: 32.0
+    because: >-
+      Stated as apparent temperature because that is what a person walking back
+      in would describe. The air is not especially hot -- monsoon days cap
+      around 29 C -- but at nearly ninety percent humidity the same afternoon
+      reads six degrees worse than the thermometer says, and that gap is what
+      Phase 3's comfort rule is computed from.
+
+  # --- nothing did this; it happened -----------------------------------------
+  - at: "D3 06:00"
+    event: relay.changed
+    never: true
+    because: >-
+      No relay in the house moved for two days. The humidity climbed because of
+      the weather and a closed door, not because the simulation switched
+      something to make it climb, and not because a device grew an opinion
+      about damp. With no controller attached there is nothing here that could
+      have acted, which is exactly the state Phase 3 has to improve on.
+
+  - at: "D3 06:00"
+    world: "occupancy.total_bodies"
+    max: 0
+    because: >-
+      Nobody was in the house at any point. A person in a room adds moisture by
+      breathing and by showering, and if one had wandered in, the result would
+      be a statement about occupancy rather than about an empty house in the
+      rain.

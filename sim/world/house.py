@@ -62,6 +62,20 @@ class HouseConfigError(ValueError):
     """A house file is internally inconsistent or unreadable."""
 
 
+def _mapping(value: Any) -> Mapping[str, Any]:
+    """``value`` if it is a mapping, else an empty one.
+
+    Every cross-reference below reads *another* entry to check it agrees -- the
+    far side of an adjacency, the room a metered load sits in.  That entry may
+    itself be the malformed one, and the validator's whole job is to return a
+    list of problems rather than to raise: a house file with ``adjacent:`` as a
+    list would otherwise abort validation with an ``AttributeError`` from deep
+    inside a cross-check, hiding both that problem and every other one in the
+    file behind a traceback nobody can map back to a line of YAML.
+    """
+    return value if isinstance(value, Mapping) else {}
+
+
 # --------------------------------------------------------------------- merging
 
 
@@ -223,7 +237,7 @@ def _check_rooms(rooms: Mapping[str, Any]) -> List[str]:
                     f"room {name!r}->{other!r}: partition {partition!r} is not one of "
                     f"{sorted(PARTITION_KINDS)}"
                 )
-            back = ((rooms.get(other) or {}).get("adjacent") or {})
+            back = _mapping(_mapping(rooms.get(other)).get("adjacent"))
             if name not in back:
                 problems.append(
                     f"adjacency {name!r}->{other!r} is not declared back from {other!r}"
@@ -260,17 +274,17 @@ def _check_ac_units(
     if not isinstance(ac_units, Mapping):
         return ["'ac_units' must be a mapping"]
     for name, spec in ac_units.items():
-        spec = spec or {}
+        spec = _mapping(spec)
         room = spec.get("room")
         load = spec.get("load")
         if room not in rooms:
             problems.append(f"ac unit {name!r} is in unknown room {room!r}")
         if load not in loads:
             problems.append(f"ac unit {name!r} drives unknown load {load!r}")
-        elif (loads[load] or {}).get("room") != room:
+        elif _mapping(loads[load]).get("room") != room:
             problems.append(
                 f"ac unit {name!r} is in room {room!r} but its load {load!r} is in "
-                f"{(loads[load] or {}).get('room')!r}"
+                f"{_mapping(loads[load]).get('room')!r}"
             )
     return problems
 
@@ -280,7 +294,7 @@ def _check_people(people: Mapping[str, Any], rooms: Mapping[str, Any]) -> List[s
     if not isinstance(people, Mapping):
         return ["'people' must be a mapping"]
     for name, spec in people.items():
-        spec = spec or {}
+        spec = _mapping(spec)
         room = spec.get("room")
         if room is not None and room not in rooms:
             problems.append(f"person {name!r} starts in unknown room {room!r}")
@@ -317,7 +331,7 @@ def _check_devices(
             if bleed not in rooms:
                 problems.append(f"device {name!r}: bleed room {bleed!r} does not exist")
             elif room is not None:
-                partition = ((rooms.get(room) or {}).get("adjacent") or {}).get(bleed)
+                partition = _mapping(_mapping(rooms.get(room)).get("adjacent")).get(bleed)
                 if partition != "thin":
                     problems.append(
                         f"device {name!r}: bleed room {bleed!r} is behind a "

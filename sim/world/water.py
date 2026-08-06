@@ -11,6 +11,7 @@ overflow test pass with the interlock deleted.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from sim.util import clamp as _clamp
 
 __all__ = ["Tank"]
 
@@ -120,7 +121,3 @@ class Tank:
             f"<Tank {self.level_pct:.1f}% pump={'on' if self.pump_running else 'off'} "
             f"source={'wet' if self.source_available else 'dry'}>"
         )
-
-
-def _clamp(value: float, low: float, high: float) -> float:
-    return low if value < low else high if value > high else value

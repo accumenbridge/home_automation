@@ -18,6 +18,7 @@ from datetime import date, datetime, time as dtime, timedelta
 from typing import Dict, Optional, Union
 
 from sim.clock import VirtualClock
+from sim.util import clamp as _clamp
 
 __all__ = ["Weather", "CLEAR_SKY_LUX"]
 
@@ -256,7 +257,3 @@ class Weather:
 def _tz_hours(when: datetime) -> float:
     offset = when.utcoffset()
     return 0.0 if offset is None else offset.total_seconds() / 3600.0
-
-
-def _clamp(value: float, low: float, high: float) -> float:
-    return low if value < low else high if value > high else value

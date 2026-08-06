@@ -1,0 +1,224 @@
+# The single most expensive unit of electricity in Kerala, and the twenty days
+# of warning the customer should have had before buying it.
+#
+# KSEB's LT-1A domestic tariff is telescopic up to 250 units a month: each slab
+# is priced only on the units inside it, exactly like income tax. Above 250 the
+# telescopic table is DISCARDED. One rate is chosen from the total and applied
+# to every unit consumed -- including the first fifty. There is no
+# `250 x telescopic + excess x higher_rate` term anywhere in the schedule. That
+# formulation is the natural intuition and it is wrong by a factor of about
+# forty at the boundary.
+#
+# The arithmetic, effective 01.04.2025 (see docs/kseb-tariff.md):
+#
+#     250 units, telescopic:      50x3.35 + 50x4.25 + 50x5.35
+#                               + 50x7.20 + 50x8.50           = Rs 1,432.50
+#     251 units, non-telescopic:  251 x 6.75, every unit       = Rs 1,694.25
+#     one more unit costs                                        Rs   261.75
+#
+# So the warning cannot be a report. By the time the meter reads 251 the money
+# is spent, on units already consumed weeks earlier and now retroactively
+# repriced. The only useful moment to speak is while the *projection* crosses
+# 250 and the actual figure is nowhere near it -- here, on day ten, with the
+# house at 89 units and three weeks in which the family can change something.
+#
+# This month is an ordinary one: a hot Kerala April with the bedroom AC left
+# running on a thermostat. Nobody is being wasteful and no single appliance is
+# at fault; the house simply runs at about nine and a half units a day, which
+# lands it at 283. That is the case the product exists for. A household that
+# doubled its consumption would notice without any help from us.
+#
+# One thing this scenario forbids as firmly as it requires the warning: the hub
+# must not act. It warns and it stops. An energy adviser that quietly switches
+# off the bedroom AC to protect its own projection has made a decision about
+# somebody's sleep on the strength of a rupee figure that this document itself
+# grades as unverified, and it will be uninstalled the first hot night it gets
+# that call wrong.
+name: slab_crossing_warning
+description: >-
+  A hot April with the AC running lands the house at 283 units. The projection
+  crosses 250 on day ten and the hub warns, in rupees, while there is still
+  time to act -- and changes nothing itself.
+house: default
+start: "2025-04-01 00:00"
+tick: 300
+seed: 0
+requires: [hub]
+
+overrides:
+  # A pre-monsoon April in Kochi: 27 C nights, 38 C afternoons. The AC's duty
+  # cycle -- and therefore the whole bill -- is a consequence of this and of
+  # the room's thermal model, not a number typed into a timeline.
+  weather:
+    temp_min: 27.0
+    temp_max: 38.0
+
+timeline:
+  - at: "D1 00:00"
+    action: log.mark
+    text: "first day of the billing cycle; meter read, the month starts at zero"
+  - at: "D1 00:05"
+    action: ac.command
+    target: ac_bed1
+    power: true
+    mode: cool
+    setpoint: 24
+  - at: "D10 12:00"
+    action: log.mark
+    text: "day ten: 89 units used, on course for 283 -- this is when to speak"
+  - at: "D28 00:00"
+    action: log.mark
+    text: "day twenty-eight: 255 units. The whole month is now repriced."
+  - at: "D31 00:00"
+    action: log.mark
+    text: "cycle ends at 283 units, in the 251-300 band, at Rs 6.75 for all of them"
+
+assertions:
+  # --- silence while the projection is still guesswork -----------------------
+  - at: "D2 12:00"
+    alert: slab_warning
+    count: 0
+    because: >-
+      Thirty-six hours of meter data extrapolated across a thirty-day cycle
+      multiplies the sampling error by twenty. A gauge that fires on day two
+      fires every cycle, including the ones that end at 180 units, and a
+      warning the customer has learned to dismiss is worse than no warning --
+      it is the same silence with a notification budget spent on it. The hub
+      must hold its tongue until the projection's own confidence interval, not
+      its point estimate, clears the boundary.
+
+  - at: "D2 12:00"
+    world: "total_energy_wh"
+    max: 20000.0
+    because: >-
+      Recorded so the silence above is understood correctly. The house has used
+      13 units and is genuinely on a 283-unit trajectory already -- the hub is
+      not quiet because the danger is absent, it is quiet because it cannot yet
+      tell this month from one that will taper off when the pre-monsoon breaks.
+
+  # --- the warning, with three weeks left ------------------------------------
+  - at: "D10 12:00"
+    world: "total_energy_wh"
+    max: 150000.0
+    because: >-
+      Under 150 units on the meter -- barely a third of the way to the cliff --
+      at the moment the warning goes out. This is the entire value of the
+      product on this screen: the number that matters is the projection, and it
+      has to be spoken while the actual figure still leaves room to act. A
+      warning issued at 249 units is a receipt.
+
+  - at: "D10 12:00"
+    alert: slab_warning
+    count: 1
+    where: {boundary_units: 250}
+    because: >-
+      The warning names the boundary it is about rather than assuming one. 250
+      is the telescopic limit for a monthly cycle; a bi-monthly consumer's is
+      500, and a household already past 250 is heading for 300, 350, 400 or the
+      steepest edge in the whole tariff at 500. A gauge with 250 hardcoded into
+      it is wrong for half the customers who most need it.
+
+  - at: "D10 12:00"
+    alert: slab_warning
+    count: 1
+    where:
+      energy_charge_at_boundary_inr: 1432.50
+      energy_charge_one_unit_over_inr: 1694.25
+    because: >-
+      Both sides of the cliff are carried on the alert, not just the
+      difference, so a mistake in either one cannot cancel out in a delta that
+      still looks plausible. Rs 1,432.50 anchors the telescopic table
+      (167.50 + 212.50 + 267.50 + 360.00 + 425.00) and Rs 1,694.25 anchors the
+      non-telescopic band as 251 units x Rs 6.75 -- all 251 of them, which is
+      the fact the whole screen turns on.
+
+  - at: "D10 12:00"
+    alert: slab_warning
+    count: 1
+    where: {crossing_cost_inr: 261.75}
+    because: >-
+      The number the customer is shown, in rupees: one more unit costs Rs
+      261.75. Not because that unit is expensive, but because buying it
+      re-rates the other 250 -- the telescopic table is discarded and the whole
+      month is billed again at Rs 6.75. Energy charge only; the electricity
+      duty base and the fixed-charge table are both unverified against the
+      gazetted schedule, and a rupee figure quoted confidently from a source we
+      have graded as uncertain is exactly the failure that would cost us the
+      customer's trust in every other number we show them.
+
+  - at: "D10 12:00"
+    alert: slab_warning
+    where: {crossing_cost_inr: 6.75}
+    never: true
+    because: >-
+      Rs 6.75 is what the intuitive model produces -- bill the one excess unit
+      at the higher rate and leave the first 250 alone. It understates the
+      cliff by a factor of thirty-nine and it is the specific bug this scenario
+      exists to catch, because it produces a number that looks entirely
+      reasonable on screen and quietly makes the product's central claim false.
+      If the tariff engine ever emits this figure, its non-telescopic branch is
+      billing the increment instead of the total.
+
+  - at: "D10 12:00"
+    alert: slab_warning
+    count: 1
+    where: {band_rate_inr_per_unit: 6.75, telescopic: false}
+    because: >-
+      The alert states plainly that the projected month falls outside the
+      telescopic structure and on which single rate. A customer who has been
+      paying an effective Rs 5.72 a unit is about to pay Rs 6.75 on everything,
+      and being told the mechanism -- one rate, all units -- is what lets them
+      understand why forty extra units cost far more than forty units' worth.
+
+  # --- said once ------------------------------------------------------------
+  - at: "D30 12:00"
+    alert: slab_warning
+    count: 1
+    because: >-
+      Still exactly one, twenty days later. One warning per boundary per
+      billing cycle. Re-sending it daily as the projection wobbles around 283
+      teaches the customer that these notifications are weather, and the next
+      one -- a water leak, a geyser left on -- gets swiped away with the rest.
+
+  # --- the projection was right ---------------------------------------------
+  - at: "D28 00:00"
+    world: "total_energy_wh"
+    min: 250000.0
+    because: >-
+      The house really did cross, on day twenty-seven, exactly as the day-ten
+      projection said it would. Without this the scenario would only prove that
+      the hub is willing to warn, not that it was right to; a gauge that is
+      correct about the tariff and wrong about the trajectory is still a gauge
+      that cries wolf.
+
+  - at: "D31 00:00"
+    world: "total_energy_wh"
+    min: 280000.0
+    max: 300000.0
+    because: >-
+      283 units, which puts the cycle in the 251-300 band the warning named --
+      not merely somewhere past the boundary. The band matters as much as the
+      crossing, because the rate applied to every unit is chosen by it, and a
+      projection that got the side of the cliff right but the band wrong would
+      quote the customer the wrong price for the whole month.
+
+  # --- and the hub did not touch the house ----------------------------------
+  - at: "D31 00:00"
+    world: "ac_units.ac_bed1.power"
+    state: true
+    because: >-
+      The AC ran all month, exactly as the family left it. The hub's job here
+      is to tell somebody something they could not have known; deciding on
+      their behalf that a cooler bedroom is worth less than Rs 262 is not a
+      decision a tariff engine is entitled to make, and a product that makes it
+      once is uninstalled the same night.
+
+  - at: "D31 00:00"
+    event: relay.changed
+    never: true
+    because: >-
+      Stated against the relays as well, because "the AC is still on" and "the
+      hub switched nothing" are different claims and a hub that shed the geyser
+      or the socket circuit to protect its projection would satisfy the first
+      while violating the principle. Advise; do not act. The customer crosses
+      the cliff if they choose to, having been told what it costs.

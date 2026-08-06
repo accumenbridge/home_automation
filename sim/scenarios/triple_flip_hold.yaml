@@ -1,0 +1,171 @@
+# Three quick flips of the wall switch mean "leave this one alone".
+#
+# The gesture exists because the alternative is a phone. Somebody sitting under
+# the fan who wants the automation to stop second-guessing them should not have
+# to find an app, wait for it to load, and hunt for the right room -- they should
+# be able to say it with the switch that is already under their hand. Three
+# flips inside three seconds is the whole vocabulary.
+#
+# Two properties make it safe to ship, and both are asserted here:
+#
+#   * it cannot be triggered by accident -- one flip is a light, two flips is
+#     somebody who changed their mind, and neither raises anything;
+#   * it releases itself after two hours, so a hold raised at breakfast is gone
+#     by lunch. A hold that lasted until somebody cleared it would eventually be
+#     forgotten on some channel in some room, and the customer would conclude
+#     the automation had broken rather than that they had switched it off.
+#
+# The hold flag drives nothing on the device. It is a published fact that the
+# hub reads before it decides to touch a channel, which is why raising and
+# releasing it moves no relay anywhere in this run.
+name: triple_flip_hold
+description: >-
+  Three flips inside the detection window raise the manual hold; one and two
+  flips do not; the hold releases itself two hours later without touching the
+  relay.
+house: default
+start: "2025-06-01 19:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "19:00"
+    action: switch.turn_on
+    target: light_living
+  - at: "19:02"
+    action: wall.flip
+    target: light_living
+    times: 2
+    interval: "400ms"
+  - at: "19:05"
+    action: wall.flip
+    target: light_living
+    times: 3
+    interval: "400ms"
+
+assertions:
+  # --- nothing has asked for anything ----------------------------------------
+  - at: "19:01"
+    entity: light_living
+    state: "on"
+    because: >-
+      The lamp was switched from the app, which is the ordinary case and the one
+      the gesture has to coexist with. Nothing about a hub command implies a
+      hold.
+
+  - at: "19:01"
+    entity: sw_living.hold1
+    state: "off"
+    because: >-
+      A channel starts unheld. The hold is something a person asks for at the
+      wall; it is never inferred, and a device that came up holding channels
+      would silently disable the automation the customer paid for.
+
+  # --- two flips is somebody changing their mind ------------------------------
+  - at: "19:03"
+    entity: sw_living.hold1
+    state: "off"
+    because: >-
+      Two flips is a person turning a light off and then back on, which happens
+      constantly. If that raised a hold the automation would be switching itself
+      off all over the house and nobody would ever know why.
+
+  - at: "19:03"
+    entity: light_living
+    state: "on"
+    because: >-
+      Both edges toggle, so an even number of flips leaves the lamp where it
+      was. Once anyone has used the app the switch's physical position no longer
+      matches the load, which is why position cannot be what the relay follows.
+
+  - at: "19:03"
+    event: hold.set
+    never: true
+    because: >-
+      Restated against the log rather than the entity: nothing raised a hold at
+      any instant between the flips either, not even briefly.
+
+  # --- three flips inside the window ------------------------------------------
+  - at: "19:06"
+    entity: sw_living.hold1
+    state: "on"
+    because: >-
+      Three edges inside three seconds is a deliberate gesture -- nobody
+      produces it by using a light normally -- and the node acts on it locally,
+      so it works during an ISP outage as well as it works with a hub.
+
+  - at: "19:06"
+    event: hold.set
+    where: {device: sw_living, channel: relay1}
+    count: 1
+    because: >-
+      Raised once, on the third edge, on the channel the person was standing in
+      front of. A gesture that also held the neighbouring channels would make
+      the wall plate impossible to reason about.
+
+  - at: "19:06"
+    entity: sw_living.hold2
+    state: "off"
+    because: >-
+      The fan on the next channel is untouched. Three flips is a statement about
+      one switch, not about the room.
+
+  - at: "19:06"
+    entity: light_living
+    state: "off"
+    because: >-
+      Three toggles from on leaves the lamp off, and the gesture does not undo
+      them. The flips are real switch movements first and a signal second: a
+      detector that swallowed the third edge would leave the customer holding a
+      switch that had stopped working.
+
+  # --- held for two hours -----------------------------------------------------
+  - at: "20:59"
+    entity: sw_living.hold1
+    state: "on"
+    because: >-
+      Nearly two hours later the hold is still up, because the customer's "leave
+      this alone" is about the evening, not about the next few minutes.
+
+  - at: "21:04"
+    event: hold.released
+    never: true
+    because: >-
+      Nothing has expired early. The release is a timer of a stated length, not
+      an approximate one that fires whenever a tick happens to notice.
+
+  # --- and released by itself -------------------------------------------------
+  - at: "21:06"
+    entity: sw_living.hold1
+    state: "off"
+    because: >-
+      Two hours after it was raised the hold lets go on its own. A hold that
+      waited to be cleared by hand would eventually be forgotten on some channel
+      in some room, and the customer would report the automation as broken
+      rather than as switched off by their own gesture months earlier.
+
+  - at: "21:06"
+    event: hold.released
+    where: {device: sw_living, channel: relay1}
+    count: 1
+    because: >-
+      Released once and said so. The hub needs the moment it may start touching
+      this channel again, and inferring it from a flag that quietly changed
+      would mean polling for it.
+
+  - at: "21:06"
+    entity: light_living
+    state: "off"
+    because: >-
+      The expiry moved nothing. A hold ending is permission for the hub to act
+      later, not an instruction to restore some state from two hours ago.
+
+  - at: "21:06"
+    event: relay.changed
+    where: {load: light_living}
+    count: 6
+    because: >-
+      One app command and five wall edges, and not one movement from either the
+      hold being raised or it being released. The gesture is a flag the hub
+      reads; it has no opinion of its own about the relay.

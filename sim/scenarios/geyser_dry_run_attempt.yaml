@@ -1,0 +1,167 @@
+# The overhead tank is nearly empty, so somebody asks for the pump -- and the
+# sump is dry.
+#
+# The shape of this scenario is the whole point and it looks wrong the first
+# time you read it: the `pump` switch is asserted ON at exactly the moment the
+# pump is asserted NOT RUNNING. That disagreement is deliberate and it is the
+# only observable that distinguishes "nobody asked for the pump" from "somebody
+# asked and the node refused". A device that rejected the command outright would
+# leave the interlock untestable -- delete the interlock and the test would still
+# pass, because nothing would ever have reached it.
+#
+# The world is complicit in that: sim/world/water.py models a pump that will
+# happily run dry and burn its seal out. Nothing downstream of the command
+# refuses except the interlock on the chip, which is what makes the refusal
+# falsifiable.
+name: geyser_dry_run_attempt
+description: >-
+  With the sump dry the pump command is accepted and the contactor is held open;
+  when the sump refills the same held command fills the tank.
+house: default
+start: "2025-06-01 05:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "05:00"
+    action: tank.set_level
+    pct: 4.0
+  - at: "05:00"
+    action: tank.source_dry
+  - at: "05:00"
+    action: log.mark
+    text: "overhead tank at 4 percent, sump dry -- no hot water until it is filled"
+  - at: "05:01"
+    action: switch.turn_on
+    target: pump
+  - at: "05:10"
+    action: tank.source_refill
+
+assertions:
+  # --- the refusal -----------------------------------------------------------
+  - at: "05:01"
+    entity: utility.pump
+    state: "on"
+    because: >-
+      The switch accepts the command. It carries the commanded intent, not a
+      prediction about the motor, and it must publish what it was told even when
+      the node has no intention of obeying.
+
+  - at: "05:01"
+    entity: utility.pump_running
+    state: "off"
+    because: >-
+      The contactor's aux contact is the truth about the motor, and it never
+      closed. Running on air destroys the seal and then the winding, in minutes,
+      silently -- so this is the one refusal that must not depend on a network.
+
+  - at: "05:01"
+    entity: utility.pump_lockout
+    state: "dry_run"
+    because: >-
+      The node says why it refused. Without this the hub sees a pump that was
+      asked to run and did not, which is indistinguishable from a failed
+      contactor or a blown motor fuse.
+
+  - at: "05:01"
+    event: pump.dry_run_blocked
+    count: 1
+    because: >-
+      Logged once, on the transition into lockout, not once per tick. An
+      interlock that re-logged every second would bury the event that matters
+      under six hundred copies of itself.
+
+  - at: "05:01"
+    world: "tank.pump_running"
+    state: false
+    because: >-
+      Asserted against the world, not the device: the physics would have obeyed.
+      The tank model is a dumb pump that will run dry on command, so the only
+      thing that stopped it is the interlock on the chip.
+
+  - at: "05:01"
+    entity: utility.tank_empty
+    state: "on"
+    because: >-
+      Four percent is below the empty mark, and the node reports that plainly.
+      An empty overhead tank is a reason to run the pump, not a reason to refuse
+      to -- it drives nothing, which is why the dry-run lockout above had to come
+      from the sump instead.
+
+  # --- held, and still refused ----------------------------------------------
+  - at: "05:09"
+    world: "tank.dry_runtime_s"
+    max: 0.0
+    because: >-
+      Not one second of the motor turning against a dry sump across eight
+      minutes of a live command. This is the damage the interlock exists to
+      prevent, measured directly rather than inferred from the contactor state.
+
+  - at: "05:09"
+    entity: utility.pump
+    state: "on"
+    because: >-
+      The command is still held. The node did not quietly cancel what it was
+      asked to do; it is waiting for the condition that made it refuse to clear.
+
+  # --- the sump refills ------------------------------------------------------
+  - at: "05:11"
+    entity: utility.pump_lockout
+    state: "none"
+    because: >-
+      The interlock releases on its own once the sump has water. It is a refusal,
+      not a latch -- a lockout that needed clearing by hand would make the hub
+      responsible for a safety decision it might be offline for.
+
+  - at: "05:11"
+    entity: utility.pump_running
+    state: "on"
+    because: >-
+      The same command that was refused two minutes ago now closes the
+      contactor, which proves the earlier refusal was the interlock rather than
+      a command that never arrived.
+
+  - at: "05:11"
+    world: "loads.pump.on"
+    state: true
+    because: >-
+      The motor is genuinely energised. Contactor state and current flow have to
+      agree once nothing is holding the contact open.
+
+  - at: "05:20"
+    world: "tank.level_pct"
+    min: 25.0
+    because: >-
+      Ten minutes at 30 lpm into a 1000 litre tank from four percent. The tank is
+      actually filling, so the pump is doing work rather than merely being
+      switched on.
+
+  - at: "05:20"
+    entity: utility.tank_level
+    min: 25.0
+    because: >-
+      The ultrasonic agrees with the water. Distance is well inside the
+      JSN-SR04T's 20..400 cm band here, so the sensor has no excuse to be
+      unavailable and every reason to track the level up.
+
+  - at: "05:20"
+    entity: utility.tank_empty
+    state: "off"
+    because: >-
+      The empty flag is a threshold on the same measurement and clears with it.
+
+  - at: "05:20"
+    world: "tank.dry_runtime_s"
+    max: 0.0
+    because: >-
+      Restated at the end of the run: across the whole scenario the pump never
+      turned against a dry sump, not for one tick, including the tick where the
+      lockout cleared.
+
+  - at: "05:20"
+    entity: geyser
+    state: "off"
+    because: >-
+      Nothing commanded the geyser and nothing may command it on its own. The
+      water arriving in the tank is not an instruction to start heating it.

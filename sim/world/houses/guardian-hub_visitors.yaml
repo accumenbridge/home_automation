@@ -1,0 +1,42 @@
+# The reference house with the three people who are *not* family.
+#
+# Every Guardian and intruder scenario turns on one question: how many bodies
+# are in the house, and did that number change?  Answering it needs somebody
+# other than amma and achan to be able to walk through the door, and `default`
+# has nobody else.  This file adds exactly that and changes nothing else, so a
+# scenario written against it is a scenario about the reference house.
+#
+# All three start outside (`room: null`) and none of them carries a phone the
+# hub recognises.  That is deliberate and it is the hard case: if the rules only
+# work when the visitor is carrying a known handset, they are not rules about
+# occupancy, they are rules about WiFi.  A caretaker taps a fob because his
+# phone is not on the house network; a guest's phone never will be; and an
+# intruder is defined by having no credential at all.  The three are told apart
+# by what the house observed, not by what they were carrying.
+extends: default
+name: guardian-hub_visitors
+description: >-
+  Reference three-bedroom home plus the caretaker, a guest and a stranger --
+  the bodies the occupancy rules have to tell apart.
+
+people:
+  # The caretaker who looks in on the house while the family is away.  He
+  # identifies himself by tapping an NFC fob at the door: an explicit, auditable
+  # act, which is the only kind of identification worth having for somebody who
+  # is allowed in when nobody is home.
+  raju:
+    room: null
+    known_phone: false
+  # A visitor the family let in themselves.  Nothing about the house knows who
+  # this is, and nothing needs to.
+  guest:
+    room: null
+    known_phone: false
+  # Somebody who was not invited.  Physically identical to the guest in every
+  # signal the house can measure -- same body, same motion, same radar return.
+  # The only thing that separates them is the state of the house at the moment
+  # they came in, which is exactly why arming state is the discriminator and
+  # motion is not.
+  stranger:
+    room: null
+    known_phone: false

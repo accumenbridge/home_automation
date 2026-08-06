@@ -1,12 +1,49 @@
+# --- Python ---------------------------------------------------------------
 __pycache__/
 *.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# --- Test and lint caches -------------------------------------------------
 .pytest_cache/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# --- Virtual environments -------------------------------------------------
 .venv/
 venv/
-*.egg-info/
-node_modules/
-.DS_Store
+env/
+
+# --- Simulator output -----------------------------------------------------
+# `make sim-json` and the CI artifact step write this; it is a record of a run,
+# not a source file.
+scenario-results.json
+
+# --- Firmware (Phase 2) ---------------------------------------------------
+# Real credentials for a real house. Never committed, in any phase.
 firmware/secrets.yaml
 .esphome/
+# ESPHome build trees are gigabytes of regenerable object files.
+firmware/**/.pioenvs/
+firmware/**/.piolibdeps/
+*.bin
+
+# --- App and cloud (Phases 4-5) -------------------------------------------
+node_modules/
+.next/
+.env
+.env.*
+!.env.example
+
+# --- Editors and OS -------------------------------------------------------
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

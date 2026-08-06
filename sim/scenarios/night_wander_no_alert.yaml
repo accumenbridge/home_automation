@@ -1,0 +1,191 @@
+# Amma gets up at ten past two for a glass of water. The house is armed.
+#
+# Every night in every armed house in Kerala, somebody gets up. They walk from
+# the bedroom to the bathroom to the kitchen and back, in the dark, past a PIR
+# and a 24 GHz radar in a house whose alarm state says "we are not expecting
+# anybody". A security system that treats motion as evidence fires here, at two
+# in the morning, and wakes the family it was bought to protect. It will be
+# disarmed at night from then on, which is the only time of day it was ever
+# going to matter.
+#
+# The rule that prevents this is arithmetic, not cleverness. Alerting requires
+# an entry event AND an increase in the total body count. Neither happened. No
+# door and no window on the envelope opened all night, and the number of people
+# inside the house was two when they went to bed, two while amma was standing
+# in the kitchen, and two in the morning. Motion inside a house whose body
+# count has not changed is, necessarily, somebody who was already inside. There
+# is no third possibility: bodies do not appear in sealed rooms.
+#
+# That is why the rule is stated as conservation rather than as a heuristic
+# about likely behaviour. A heuristic -- "movement between bedroom and bathroom
+# at night is probably a resident" -- is a guess with a false-positive rate,
+# and it degrades the moment somebody's habits are unusual. Conservation of
+# bodies is not a guess. If the count did not rise, nobody came in, and the
+# thing moving in the kitchen at 02:14 is a person the house had already
+# counted. The system does not need to know which one, and deliberately does
+# not try: identifying the wanderer would require a camera or a wearable, and
+# the whole design intent of this product is that it never needs either.
+name: night_wander_no_alert
+description: >-
+  The house is armed for the night. A resident gets up at 02:10, walks through
+  four rooms and goes back to bed. Nothing entered, the count never moved, and
+  no alert is raised.
+house: default
+start: "2025-06-14 22:30"
+tick: 1
+seed: 0
+requires: [hub]
+
+timeline:
+  - at: "22:30:00"
+    action: log.mark
+    text: "the family turns in; the house arms itself for the night"
+  - at: "22:35:00"
+    action: person.move
+    who: amma
+    to: bed1
+  - at: "22:36:00"
+    action: person.move
+    who: achan
+    to: bed1
+  - at: "22:40:00"
+    action: person.stationary
+    who: amma
+  - at: "22:40:00"
+    action: person.stationary
+    who: achan
+
+  # --- ten past two ----------------------------------------------------------
+  - at: "02:10:00"
+    action: person.move
+    who: amma
+    to: bath1
+  - at: "02:14:00"
+    action: person.move
+    who: amma
+    to: kitchen
+  - at: "02:16:00"
+    action: person.stir
+    who: amma
+  - at: "02:19:00"
+    action: person.move
+    who: amma
+    to: living
+  - at: "02:22:00"
+    action: person.move
+    who: amma
+    to: bed1
+  - at: "02:23:00"
+    action: person.stationary
+    who: amma
+  - at: "06:30:00"
+    action: log.mark
+    text: "morning; nobody was woken by anything except the sun"
+
+assertions:
+  # --- the house is shut and counted ----------------------------------------
+  - at: "22:45:00"
+    world: "occupancy.total_bodies"
+    state: 2
+    because: >-
+      Two people, in bed, in an armed house. This number is the entire basis of
+      the night's reasoning, so it is established explicitly before the night
+      starts rather than inferred afterwards from the fact that nothing went
+      wrong.
+
+  - at: "22:45:00"
+    alert: intruder
+    count: 0
+    because: >-
+      Arming an occupied house is not itself an event. Stated so that the zero
+      counts later in the night are known to have started from zero, rather
+      than being the tail of an implementation that alerts on arming and then
+      goes quiet.
+
+  # --- motion, in the dark, in an armed house -------------------------------
+  - at: "02:11:00"
+    world: "occupancy.total_bodies"
+    state: 2
+    because: >-
+      Somebody is out of bed and walking through an armed house, and the count
+      has not moved. This is the moment a motion-triggered system fires and
+      this is the arithmetic that says it must not: two people went to bed and
+      two people are in the house.
+
+  - at: "02:14:02"
+    entity: presence_living.pir
+    state: "on"
+    because: >-
+      The living-room PIR is asserting for somebody standing in the kitchen,
+      because the two rooms are open-plan and infrared does not need a wall to
+      be fooled -- it needs no wall at all. A rule that treated a tripped PIR
+      as "an intruder in the living room" would be wrong about the room as well
+      as about the person, at two in the morning, in the dark.
+
+  - at: "02:19:02"
+    entity: presence_living.mmwave_presence
+    state: "on"
+    because: >-
+      The radar has her too, properly this time, in the room she is actually
+      in. Both sensors are working exactly as designed and both are reporting a
+      true fact about the house. The point is that a true fact about movement
+      is still not evidence of an intruder, and no amount of sensor quality
+      changes that.
+
+  - at: "02:19:02"
+    alert: intruder
+    count: 0
+    because: >-
+      Full presence, confirmed by two independent sensing principles, in an
+      armed house at twenty past two in the morning, and nothing is raised.
+      Movement alone never alerts. If this scenario ever fails, the hub has
+      grown a motion term, and the first person to find out will be a family
+      being woken at 2 a.m. by their own security system.
+
+  # --- nothing came in ------------------------------------------------------
+  - at: "06:30:00"
+    event: door.open
+    never: true
+    because: >-
+      No door was opened all night. The first term of the alert rule -- an
+      entry event -- is not merely unproven here, it is absent, and it is worth
+      asserting directly rather than leaving it implied by the absence of an
+      alert. A test that only checks the conclusion cannot tell a correct rule
+      from a broken one that happened to stay quiet.
+
+  - at: "06:30:00"
+    event: window.open
+    never: true
+    because: >-
+      Nor a window. The envelope of the house was unbroken from half past ten
+      until morning, which is the physical fact that makes the body count
+      trustworthy: a sealed house cannot gain a person.
+
+  - at: "06:30:00"
+    world: "occupancy.total_bodies"
+    state: 2
+    because: >-
+      Two at lights-out, two at dawn, and two at every point in between --
+      including while somebody was walking around in the dark. Conservation of
+      bodies: the count is what turns "there is movement" into "it is one of
+      you", without a camera, without a wearable and without the house needing
+      to know which of them it was.
+
+  - at: "06:30:00"
+    alert: intruder
+    never: true
+    because: >-
+      Not one alert across eight hours of armed night containing four room
+      changes and repeated confirmed presence. This is the scenario that
+      decides whether anybody leaves the system armed at night, and a system
+      that is disarmed at night is a system that is off during the only hours
+      it was bought for.
+
+  - at: "06:30:00"
+    alert: siren
+    never: true
+    because: >-
+      And nothing sounded. Asserted apart from the notification because the
+      consequences differ by orders of magnitude: a spurious push is deleted in
+      the morning, and a siren going off over a trip to the bathroom is the end
+      of the customer relationship.

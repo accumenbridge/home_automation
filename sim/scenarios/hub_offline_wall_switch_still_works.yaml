@@ -1,0 +1,131 @@
+# The one promise the product cannot break.
+#
+# A customer whose router is down, whose hub has crashed and whose ISP is out
+# still expects the light to come on when they press the switch on the wall.
+# The only way to promise that is to put the reflex on the same chip as the
+# relay and let it run with nothing else alive, which is what this scenario
+# tries to disprove.
+#
+# The harness connects a native-API client to every node at build time, so the
+# wifi.drop below is dropping a real connection rather than arranging for one
+# never to have existed. After that the node has no hub, no client and no
+# network for thirty-five minutes -- comfortably past ESPHome's stock fifteen
+# minute api reboot_timeout, which is why "never rebooted" is asserted rather
+# than assumed. That timeout is a real default that would have every node in the
+# house rebooting on a loop during a hub outage; the firmware sets it to zero and
+# this scenario is what makes that config line load-bearing instead of
+# decorative.
+name: hub_offline_wall_switch_still_works
+description: >-
+  With the radio down and no API client, the wall switch still drives its relay
+  and the node does not reboot itself.
+house: default
+start: "2025-06-01 20:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "20:05"
+    action: wifi.drop
+    target: all
+    reason: "router power-cycled"
+  - at: "20:30"
+    action: wall.flip
+    target: light_living
+  - at: "20:35"
+    action: wall.flip
+    target: light_living
+  - at: "20:41"
+    action: wifi.restore
+    target: all
+
+assertions:
+  - at: "20:01"
+    entity: light_living
+    state: "off"
+    because: >-
+      The starting point: nothing has touched this channel, so a later "on" can
+      only have come from the wall switch.
+
+  # --- radio gone, chip fine -------------------------------------------------
+  - at: "20:06"
+    entity: sw_living.wifi_signal
+    unavailable: true
+    because: >-
+      There is no association to measure an RSSI against. A node with no radio
+      reports no signal strength rather than the last number it happened to see.
+
+  - at: "20:06"
+    entity: sw_living.status
+    state: "on"
+    because: >-
+      The radio is down; the chip is not. Losing WiFi must not look like losing
+      the device, because everything local is still running and still correct.
+
+  # --- the reflex ------------------------------------------------------------
+  - at: "20:30"
+    entity: light_living
+    state: "on"
+    because: >-
+      GPIO edge to relay toggle, on the same chip, with no network in sight.
+      This is the whole promise of the product: twenty-five minutes with no hub,
+      no client and no AP, and the switch on the wall still works.
+
+  - at: "20:30"
+    world: "loads.light_living.on"
+    state: true
+    because: >-
+      The relay did not merely report a state change, it passed current. A
+      reported state with no load behind it would be the device agreeing with
+      itself.
+
+  - at: "20:30"
+    event: relay.changed
+    where: {load: light_living, source: wall}
+    count: 1
+    because: >-
+      The change is attributed to the wall input, not to an API command. If this
+      showed source=api the reflex would be being driven from somewhere that is
+      not there.
+
+  - at: "20:36"
+    entity: light_living
+    state: "off"
+    because: >-
+      Both edges toggle. Once anybody has used the app the switch's physical
+      position no longer matches the load, so edge-triggered toggling is the
+      only behaviour that stays sane -- and it has to keep working offline too.
+
+  - at: "20:40"
+    event: device.reboot
+    never: true
+    because: >-
+      Thirty-five minutes with no API client. Stock ESPHome would have rebooted
+      this node twice by now on its default api reboot_timeout of 15 minutes,
+      which during a hub outage means every node in the house cycling on a loop.
+      Veyviz firmware sets reboot_timeout to zero, and this is the assertion that
+      makes that line matter.
+
+  - at: "20:40"
+    world: "devices.sw_living.boot_count"
+    max: 1
+    because: >-
+      One boot for the whole run -- the one at construction. Restated against the
+      device rather than the event log so that deleting the log line cannot make
+      the previous assertion pass.
+
+  # --- back on the air -------------------------------------------------------
+  - at: "20:42"
+    entity: sw_living.wifi_signal
+    available: true
+    because: >-
+      With the AP back there is an association to measure again, so the sensor
+      returns rather than staying latched at UNAVAILABLE.
+
+  - at: "20:42"
+    entity: light_living
+    state: "off"
+    because: >-
+      Reconnecting is not an event that changes anything about the load. The
+      relay is where the customer left it.

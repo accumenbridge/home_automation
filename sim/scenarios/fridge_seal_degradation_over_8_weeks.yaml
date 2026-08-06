@@ -1,0 +1,172 @@
+# Eight weeks of a fridge door seal going soft, which is the most boring
+# failure in the house and the one worth catching.
+#
+# Nothing breaks. The fridge keeps working, the food stays cold, the customer
+# notices nothing at all -- the compressor simply runs longer for the same job,
+# month after month, and the extra hundred rupees disappears into a bill that
+# was going up anyway. The only way anyone finds out before the seal fails
+# outright is if something is watching the appliance's own rhythm and says
+# "this box is working harder than it was in June".
+#
+# That claim has to be made honestly, and there is exactly one way to get it
+# wrong: compare against the parameter that generated the behaviour. The world
+# model knows the seal's health because it is the thing simulating it, and
+# reading that number back would produce a test that passes with the entire
+# measurement path deleted. So this scenario asserts on `duty_cycle_change`,
+# which the harness computes from recorded runtime -- the first week's duty as
+# it was observed, against the last week's duty as it was observed. It is the
+# same arithmetic a hub does against a real fridge, on the same evidence: how
+# long the compressor was on, and nothing else.
+#
+# Run at a 300 second tick over 56 days. The compressor's on-fraction is
+# integrated as the exact overlap of each step with the duty window rather than
+# sampled at the end of it, so a coarse tick and a one-second tick measure the
+# same duty cycle -- which is what makes eight weeks affordable in under ten
+# seconds of real time.
+name: fridge_seal_degradation_over_8_weeks
+description: >-
+  A fridge door seal degrades over eight weeks; the duty cycle measured in the
+  final week is more than 20 percent above the duty cycle measured in the first.
+house: default
+start: "2025-06-01 00:00"
+tick: 300
+seed: 0
+requires: []
+
+timeline:
+  - at: "D1 00:00"
+    action: log.mark
+    text: "new fridge, seal intact -- week one is the baseline nobody chose in advance"
+
+  # Seven steps, one a week, none of them visible to anybody living in the
+  # house. A seal does not fail on a Tuesday; it goes slowly enough that no
+  # single week ever looks like the week something changed.
+  - at: "D8 00:00"
+    action: load.degrade
+    target: fridge
+    health: 0.97
+  - at: "D15 00:00"
+    action: load.degrade
+    target: fridge
+    health: 0.94
+  - at: "D22 00:00"
+    action: load.degrade
+    target: fridge
+    health: 0.91
+  - at: "D29 00:00"
+    action: load.degrade
+    target: fridge
+    health: 0.87
+  - at: "D36 00:00"
+    action: load.degrade
+    target: fridge
+    health: 0.83
+  - at: "D43 00:00"
+    action: load.degrade
+    target: fridge
+    health: 0.79
+  - at: "D50 00:00"
+    action: load.degrade
+    target: fridge
+    health: 0.75
+  - at: "D50 00:00"
+    action: log.mark
+    text: "final week begins -- the seal has been worn for seven weeks and nobody has noticed"
+
+assertions:
+  # --- the baseline is observed, not declared ---------------------------------
+  - at: "D8 00:00"
+    metric: "runtime_s:fridge:7d"
+    min: 150000.0
+    max: 300000.0
+    because: >-
+      A week of measured compressor runtime, sitting where a fridge in a Kerala
+      kitchen sits: somewhere around a third of the time. The baseline has to be
+      a real observation of this appliance in this house, because two fridges of
+      the same model in different kitchens do not share one, and a threshold
+      shipped from the factory would fire on half the installs and never on the
+      other half.
+
+  - at: "D8 00:00"
+    metric: "cycles_per_hour:fridge"
+    approx: 2.0
+    tol: 0.2
+    because: >-
+      The compressor's rhythm at the start: roughly two starts an hour. Recorded
+      now so that the change eight weeks from here can be attributed to longer
+      runs rather than to more of them -- short cycling is a different fault
+      with a different repair.
+
+  - at: "D8 00:00"
+    world: "loads.fridge.on"
+    state: true
+    because: >-
+      The fridge is plugged in and stays plugged in. It is deliberately on no
+      relay in this house, because a fridge behind a contactor is a freezer full
+      of spoiled food after the first outage.
+
+  # --- eight weeks later ------------------------------------------------------
+  - at: "D57 00:00"
+    metric: "duty_cycle_change:fridge"
+    min: 0.20
+    because: >-
+      This is the whole point of the eight weeks. The compressor is running at
+      least a fifth longer than it did when the run started, and that figure is
+      the last week's measured duty against the first week's measured duty --
+      both read off recorded runtime, neither read off the health parameter that
+      caused it. A test that compared against the generating parameter would
+      pass with every meter and every measurement in the product removed.
+
+  - at: "D57 00:00"
+    metric: "runtime_s:fridge:7d"
+    min: 250000.0
+    because: >-
+      Stated as raw measured seconds as well as a ratio, because the ratio alone
+      could be produced by a baseline that collapsed rather than by a final week
+      that grew. The compressor really did spend more of the week running.
+
+  - at: "D57 00:00"
+    metric: "cycles_per_hour:fridge"
+    approx: 2.0
+    tol: 0.2
+    because: >-
+      Same number of starts an hour as in week one, so nothing about the
+      thermostat's rhythm changed -- each run simply lasts longer. That
+      distinction is what tells a technician to look at the door seal rather
+      than at the compressor or the control board.
+
+  - at: "D57 00:00"
+    metric: "energy_kwh:fridge:7d"
+    min: 10.0
+    because: >-
+      The same signal in the units the customer is billed in. The first week
+      cost well under nine units for the same cold box; this is what a soft seal
+      quietly adds to every month until somebody replaces a strip of rubber.
+
+  - at: "D57 00:00"
+    metric: "energy_kwh:fridge"
+    min: 60.0
+    because: >-
+      The appliance ran continuously for the whole eight weeks. Without this a
+      duty cycle that rose because the fridge spent the first week idle would
+      look exactly like a duty cycle that rose because the seal went.
+
+  - at: "D57 00:00"
+    event: relay.changed
+    where: {load: fridge}
+    never: true
+    because: >-
+      Nothing switched the fridge at any point in fifty-six days. Every change
+      in its behaviour came from the appliance itself, which is the only way the
+      measurement means anything -- a duty cycle taken across a load somebody
+      kept switching would be measuring the switching.
+
+  - at: "D57 00:00"
+    world: "rooms.kitchen.temperature"
+    min: 22.0
+    max: 36.0
+    because: >-
+      The kitchen is still an ordinary kitchen at the end of the run. Ambient
+      temperature is the other thing that drives compressor duty, so a baseline
+      comparison is only fair if the room did not quietly become a different
+      room over the eight weeks.

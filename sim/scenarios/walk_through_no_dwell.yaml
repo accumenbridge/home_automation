@@ -1,0 +1,180 @@
+# Somebody crosses bed1 on the way to fetch something and is out again in four
+# seconds.  Both sensors fire, both are correct, and nothing should happen.
+#
+# This is the third corner of the presence problem, and the one that decides
+# whether the house is pleasant to live in.  mmwave_neighbour_bleed_through
+# shows a detection that is real but in the wrong room.  person_sits_still_20min
+# shows an occupant the PIR cannot see.  This shows a detection that is real,
+# in the right room, confirmed by both sensors -- and still not a reason to do
+# anything, because the person is already gone by the time any relay could have
+# finished clicking.
+#
+# A house that lights a room for a four-second transit is not merely wasting
+# nine watts.  It is a house that flickers as you walk through it, that wakes a
+# child when somebody passes the doorway at 2 a.m., and that trains its owner to
+# stop trusting it.  The fix is not a longer off-delay -- that makes it worse --
+# it is a dwell requirement before the turn-on: presence has to persist for a
+# stated minimum before any load is energised.
+#
+# What Phase 1 pins here is that the raw data supports such a rule: the room is
+# unambiguously occupied for a few seconds and unambiguously empty afterwards,
+# with a clean falling edge on both sensors and no lingering stationary target
+# left behind to fool a dwell timer into thinking somebody stayed.
+name: walk_through_no_dwell
+description: >-
+  A four-second walk through bed1 raises both sensors and then clears both of
+  them; the room reads empty again within the PIR's hold, with no residual
+  radar target for a dwell timer to trip over.
+house: default
+start: "2025-06-01 21:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "21:00"
+    action: log.mark
+    text: "bed1 empty; amma is in the living room"
+  - at: "21:02"
+    action: person.move
+    who: amma
+    to: bed1
+  - at: "21:02:04"
+    action: person.move
+    who: amma
+    to: living
+  - at: "21:05"
+    action: log.mark
+    text: "three minutes later the room has been empty the whole time"
+
+assertions:
+  # --- empty before ----------------------------------------------------------
+  - at: "21:01"
+    entity: presence_bed1.mmwave_presence
+    state: "off"
+    because: >-
+      The room starts empty, so the detection two minutes from now is caused by
+      the person crossing it and not by something already standing in the beam.
+
+  - at: "21:01"
+    entity: presence_bed1.mmwave_target_count
+    state: 0
+    because: >-
+      Zero targets, stated as a number rather than inferred from presence being
+      off. A dwell rule counts targets over time, so the count has to be
+      trustworthy at both ends of the crossing.
+
+  # --- the transit: both sensors, correctly, say yes -------------------------
+  - at: "21:02:01"
+    entity: presence_bed1.pir
+    state: "on"
+    because: >-
+      A body moving across the room is what a PIR is for, and it fires within
+      the first second. This detection is not a false positive -- somebody
+      really is in bed1 -- which is precisely why "was it real" is the wrong
+      question for a hub to be asking.
+
+  - at: "21:02:01"
+    entity: presence_bed1.mmwave_moving
+    state: "on"
+    because: >-
+      The radar's moving gates confirm it. PIR and mmWave agree, in the right
+      room, with no partition involved: this is the strongest presence signal
+      the hardware can produce, and it still must not switch anything on.
+
+  - at: "21:02:01"
+    entity: presence_bed1.mmwave_distance
+    max: 420.0
+    because: >-
+      Inside the room's 420 cm depth, so there is no argument that this is
+      bed2 bleeding through. The strong case and the weak case have to be told
+      apart by the same data, or a dwell rule would simply be a slower way of
+      making the bleed-through mistake.
+
+  # --- and out again ---------------------------------------------------------
+  - at: "21:02:05"
+    entity: presence_bed1.mmwave_presence
+    state: "off"
+    because: >-
+      One second after she leaves, the radar has nothing left to hold. This is
+      the falling edge a dwell rule depends on: had the module kept a phantom
+      stationary target behind for a few seconds, every walk-through would
+      accumulate dwell time and the rule would fire anyway.
+
+  - at: "21:02:05"
+    entity: presence_bed1.mmwave_distance
+    unavailable: true
+    because: >-
+      No target, so no range. Reporting the last known distance would leave a
+      stale number that looks exactly like a person standing motionless where
+      she used to be.
+
+  - at: "21:02:05"
+    entity: presence_bed1.pir
+    state: "on"
+    because: >-
+      Leaving a room is motion in it, so the PIR is still asserted through its
+      five-second hold. A hub reading only the PIR would think bed1 became
+      occupied after the occupant left, which is the reason the radar and not
+      the PIR is what retires an occupancy state.
+
+  - at: "21:02:12"
+    entity: presence_bed1.pir
+    state: "off"
+    because: >-
+      Past the retrigger hold, with the room genuinely empty, so the hold has
+      expired for the right reason. Total time the room read occupied: about
+      nine seconds, for a four-second crossing.
+
+  # --- and stays empty -------------------------------------------------------
+  - at: "21:05"
+    entity: presence_bed1.mmwave_presence
+    state: "off"
+    because: >-
+      Three minutes on and nothing has crept back. Any dwell threshold longer
+      than the crossing -- thirty seconds, a minute -- is comfortably clear of
+      this event, so the rule Phase 3 needs is easy to state and hard to trip.
+
+  - at: "21:05"
+    entity: presence_bed1.mmwave_still_energy
+    max: 15.0
+    because: >-
+      The stationary gates are below the node's own sensitivity, so there is no
+      residual return to be mistaken for somebody sitting quietly. An empty room
+      that reads faintly occupied is worse than one that reads occupied, because
+      it never resolves.
+
+  - at: "21:05"
+    entity: presence_bed1.mmwave_target_count
+    state: 0
+    because: >-
+      Back to zero targets, matching the state before the crossing. The room the
+      run ends in is the room it started in, which is what makes the four
+      seconds in between an isolated event rather than a state change.
+
+  - at: "21:05"
+    world: "people.amma.room"
+    state: "living"
+    because: >-
+      Ground truth: she is in the living room, two solid walls away. The sensors
+      above are being checked against where the body actually is, not against
+      each other.
+
+  - at: "21:05"
+    event: relay.changed
+    where: {load: light_bed1}
+    never: true
+    because: >-
+      Nothing switched. Phase 1 attaches a NullController so nothing could have,
+      and this line records that precondition; in Phase 3 the same assertion
+      becomes the real test that a transit shorter than the dwell threshold
+      leaves the bedroom light alone.
+
+  - at: "21:05"
+    world: "loads.light_bed1.on"
+    state: false
+    because: >-
+      Not one watt through the lamp across the whole run. Asserted against the
+      electrical truth as well as the relay event, because "the relay never
+      changed" and "the light never lit" are different claims and the customer
+      only cares about the second one.

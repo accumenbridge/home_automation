@@ -23,6 +23,7 @@ import math
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, List, Optional, Tuple
+from sim.util import clamp as _clamp
 
 __all__ = ["Waveform", "LoadProfile", "Load", "Inverter", "Grid"]
 
@@ -697,7 +698,3 @@ class Grid:
         self.load_w = max(0.0, load_w)
         if self.inverter is not None and not self.mains_present:
             self.inverter.step(dt, self.load_w)
-
-
-def _clamp(value: float, low: float, high: float) -> float:
-    return low if value < low else high if value > high else value

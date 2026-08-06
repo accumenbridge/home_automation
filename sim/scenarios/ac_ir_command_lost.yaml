@@ -1,0 +1,191 @@
+# An IR blaster is a transmitter with no receiver on the other end of it.
+#
+# There is no acknowledgement in any consumer AC protocol.  Coolix, Daikin,
+# Panasonic -- all of them are one-way.  You send thirty-odd milliseconds of
+# modulated 38 kHz, and whether the unit heard it depends on whether anything
+# was between the LED and the window on the indoor unit: a wardrobe door left
+# open, a curtain, a person standing up at the wrong moment, a towel hung over
+# the node.  When the frame is lost, nothing anywhere reports a failure. The
+# blaster transmitted successfully. The AC was never addressed.
+#
+# So this run does the thing that must never be softened: it sends a valid
+# "power off" through a blocked line of sight and demands that the unit's state
+# and its circuit power are *bit-for-bit unchanged*.  Not partially applied, not
+# an exception, not a False that some future code path could turn into a retry
+# by itself.  Silence.
+#
+# What makes the silence survivable is the second measurement in this file. The
+# AC's own state is invisible to the hub -- there is no feedback channel to read
+# it from -- but the compressor draws 1.2 kW and a current transformer around
+# that circuit does not care about line of sight.  Power is the only observable
+# the hub has, and Phase 3's retry loop is built on exactly this inference:
+# commanded off, still drawing a kilowatt thirty seconds later, therefore the
+# frame was lost, therefore send it again.  That loop can only be trusted if the
+# simulator refuses to leak the truth through any other channel, which is what
+# every assertion below is protecting.
+name: ac_ir_command_lost
+description: >-
+  A blocked IR command changes neither the AC's state nor its circuit power,
+  and the blaster reports nothing amiss -- the silent failure the hub's
+  power-feedback retry loop exists to detect.
+house: default
+start: "2025-06-01 14:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "14:00"
+    action: log.mark
+    text: "warm afternoon, AC off, clear line of sight from the bed1 node"
+  - at: "14:01"
+    action: ac.command
+    target: ac_bed1
+    power: true
+    mode: cool
+    setpoint: 24
+  - at: "14:05"
+    action: ir.block
+    target: ac_bed1
+  - at: "14:06"
+    action: ac.command
+    target: ac_bed1
+    power: false
+  - at: "14:10"
+    action: ir.unblock
+    target: ac_bed1
+  - at: "14:11"
+    action: ac.command
+    target: ac_bed1
+    power: false
+
+assertions:
+  # --- a clear line of sight: the link works ---------------------------------
+  - at: "14:02"
+    world: "ac_units.ac_bed1.power"
+    state: true
+    because: >-
+      With nothing in the way the frame lands and the unit turns on. Everything
+      below is about a command that vanishes, and a vanishing command cannot be
+      told apart from a link that never worked unless the link is shown working
+      first.
+
+  - at: "14:02"
+    world: "loads.ac_bed1.power_w"
+    min: 1000.0
+    because: >-
+      bed1 is well above the setpoint, so the compressor is running and the
+      circuit is drawing over a kilowatt. This is the observable the hub reads,
+      and it has to be large and unambiguous -- a 75 W standby draw and a
+      1225 W running draw are not something a CT can confuse.
+
+  - at: "14:02"
+    world: "ac_units.ac_bed1.setpoint_c"
+    approx: 24.0
+    tol: 0.01
+    because: >-
+      The whole command was applied, not just its power bit. An AC frame carries
+      power, mode and setpoint together, and a unit that took some fields and
+      dropped others would be a third failure mode nobody has written a rule
+      for.
+
+  # --- something moves in front of the blaster ------------------------------
+  - at: "14:07"
+    world: "ac_units.ac_bed1.power"
+    state: true
+    because: >-
+      A minute after being commanded off, the unit is still on. Nothing was
+      applied, because ir_blocked means the frame never arrived -- and applying
+      "some" of a command that was never received would hand Phase 3 a partial
+      state that no real appliance can produce.
+
+  - at: "14:07"
+    world: "loads.ac_bed1.power_w"
+    min: 1000.0
+    because: >-
+      The circuit power is untouched, and this is the whole point of the
+      scenario. If a blocked command nudged the draw even slightly, the hub's
+      retry loop would be reading a signal that the real installation does not
+      generate, and it would work in the simulator and fail in a customer's
+      bedroom.
+
+  - at: "14:07"
+    world: "ac_units.ac_bed1.compressor_on"
+    state: true
+    because: >-
+      The compressor is still cycling against a setpoint the customer thinks
+      they cancelled. This is the failure in its expensive form: an AC left
+      running all afternoon in an empty room because one frame hit a wardrobe
+      door.
+
+  - at: "14:07"
+    event: ac.ir_dropped
+    count: 1
+    because: >-
+      The world records the loss so a failing run can be read back as a story.
+      This event exists for the person debugging the scenario -- it is not
+      visible to any device, and no entity anywhere in the house exposes it,
+      because on real hardware nobody knows it happened.
+
+  - at: "14:07"
+    event: ir.sent
+    count: 2
+    because: >-
+      The blaster transmitted both times and reported success both times,
+      because transmitting is all it can know about. A node that raised or
+      returned False here would be handing the hub an acknowledgement the
+      hardware cannot produce, and Phase 3's retry loop would be tested against
+      a lie.
+
+  - at: "14:07"
+    entity: presence_bed1.ir_last_received
+    unavailable: true
+    because: >-
+      The IR receiver on the same board has heard nothing, because it listens
+      for handsets and not for its own transmitter. It has no last frame to
+      report and says so, rather than echoing back what the blaster just sent --
+      a node that quoted its own transmission would look exactly like an AC
+      confirming receipt, and the hub would stop retrying on the strength of it.
+
+  # --- the obstruction is cleared -------------------------------------------
+  - at: "14:12"
+    world: "ac_units.ac_bed1.power"
+    state: false
+    because: >-
+      The identical command, sent down a clear path, is obeyed. The earlier
+      silence was the obstruction and nothing else -- not a malformed frame, not
+      a protocol mismatch, not a unit that ignores power-off. This is what makes
+      "send it again" the correct recovery.
+
+  - at: "14:12"
+    world: "loads.ac_bed1.power_w"
+    max: 1.0
+    because: >-
+      The circuit falls to zero, and the hub's inference closes: the draw it was
+      watching went away, so the retry worked and it can stop retrying. Power is
+      both halves of the feedback loop -- the evidence of failure and the
+      evidence of success.
+
+  - at: "14:12"
+    event: ac.ir_dropped
+    count: 1
+    because: >-
+      Still exactly one loss across the run. A second would mean the unblock did
+      not take and the 14:12 result came from somewhere other than the frame
+      that was sent.
+
+  - at: "14:12"
+    world: "ac_units.ac_bed1.ir_commands_received"
+    state: 2
+    because: >-
+      Two of the three frames were received: the turn-on and the second
+      turn-off. The middle one is not counted as received-and-ignored, it is not
+      counted at all, because from the unit's point of view it never happened.
+
+  - at: "14:12"
+    world: "rooms.bed1.temperature"
+    max: 29.0
+    because: >-
+      The room really was being cooled for eleven minutes, so the kilowatt this
+      scenario keeps asserting on was doing physical work rather than being a
+      number attached to an idle machine.

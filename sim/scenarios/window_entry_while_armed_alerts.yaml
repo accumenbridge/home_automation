@@ -1,0 +1,245 @@
+# The positive case. Everything the other two scenarios refuse to alert on,
+# happening at once, in a house that is empty and armed.
+#
+# A rule stated only as a set of things that do not fire is not a rule, it is a
+# mute. guest_arrival_no_alert and night_wander_no_alert establish the two
+# terms the house is not allowed to alert on -- movement, and a body count that
+# did not change. This file establishes that when both required terms are
+# genuinely present the house speaks, promptly, and once.
+#
+#   armed  AND  an entry  AND  the body count rose  ->  alert
+#
+# All three hold here. The family flew out at nine, the house has been empty
+# and armed for nearly three hours, a bed2 window opens at 23:40 and forty
+# seconds later the total body count is one where it was nought. Nothing
+# ambiguous is being interpreted: the house did not gain a person by any means
+# other than somebody coming into it.
+#
+# Two things this scenario pins that are easy to get wrong.
+#
+# First, the entry is *inferred*, and the assertion says so. Phase 1 ships no
+# door or window contact sensor -- there is no reed switch in the device set --
+# so the hub cannot read "a window opened" off any entity. What it can read is
+# that a room it had observed to be empty now contains a target, in a house
+# whose count was nought. That is why the arithmetic below is load-bearing
+# rather than decorative: the body count is not corroborating evidence for an
+# entry signal, it *is* the entry signal. If Phase 2 fits contacts, the alert
+# gains a field and the rule does not change.
+#
+# Second, it notifies. It does not sound a siren, it does not strobe the
+# outdoor light, it does not call anybody. The house has just made an inference
+# from two sensors about a person it cannot identify, and the population of
+# people who set off exactly this pattern includes a caretaker who forgot his
+# fob, a son back early from Bangalore, and a neighbour retrieving a cat
+# through a window nobody had latched. A notification puts a human -- the one
+# person in the world who can tell those apart -- into the decision. A siren
+# acts on the guess. It wakes a street at midnight, it cannot be recalled, and
+# the owner who would have to apologise for it is four thousand kilometres away
+# and asleep. Escalation beyond a notification is the owner's to command, from
+# the app, having looked.
+name: window_entry_while_armed_alerts
+description: >-
+  An empty, armed house. A window opens in bed2 and the body count goes from
+  nought to one. The hub raises exactly one intruder notification, in the app,
+  and sounds nothing.
+house: guardian-hub_visitors
+start: "2025-06-14 21:00"
+tick: 1
+seed: 0
+requires: [hub]
+
+timeline:
+  - at: "21:00:00"
+    action: person.leave
+    who: amma
+  - at: "21:00:00"
+    action: person.leave
+    who: achan
+  - at: "21:00:30"
+    action: log.mark
+    text: "house empty and armed Away; the family are on the Gulf flight"
+
+  # --- twenty to midnight ----------------------------------------------------
+  - at: "23:40:00"
+    action: window.open
+    which: bed2_window
+  - at: "23:40:20"
+    action: person.arrive
+    who: stranger
+    room: bed2
+  - at: "23:42:00"
+    action: person.move
+    who: stranger
+    to: bed1
+  - at: "23:45:00"
+    action: person.move
+    who: stranger
+    to: living
+  - at: "23:50:00"
+    action: person.move
+    who: stranger
+    to: kitchen
+  - at: "23:55:00"
+    action: log.mark
+    text: "fifteen minutes inside; one notification sent, nothing sounded"
+
+assertions:
+  # --- an empty armed house is not an event ---------------------------------
+  - at: "21:05:00"
+    world: "occupancy.total_bodies"
+    max: 0
+    because: >-
+      Nought bodies. This is the number the later increase is measured from,
+      and it has to be established by observation before the entry rather than
+      assumed afterwards -- a hub that did not know the house was empty cannot
+      later claim it noticed somebody arrive.
+
+  - at: "21:05:00"
+    alert: intruder
+    count: 0
+    because: >-
+      Arming an empty house raises nothing by itself. Obvious, and asserted
+      anyway, because the whole scenario reduces to a count going from nought
+      to one and that is only meaningful if it was nought to begin with.
+
+  - at: "23:35:00"
+    alert: intruder
+    count: 0
+    because: >-
+      Two and a half hours of armed, empty, monitored house and still silence.
+      The hub is not alerting on the passage of time, on the fridge cycling, on
+      a fan that was left running or on radar noise in an empty room. Every
+      minute of quiet here is what makes the notification forty minutes later
+      worth reading.
+
+  # --- the entry -------------------------------------------------------------
+  - at: "23:41:00"
+    event: window.open
+    count: 1
+    where: {which: bed2_window}
+    because: >-
+      A window on the envelope was opened -- the ground truth of how the person
+      got in. Asserted against the world rather than against an entity because
+      Phase 1 fits no contact sensor: this is the physical fact the hub has to
+      infer, and stating it here is what lets a failure be read as "the
+      inference was wrong" rather than "the story did not happen".
+
+  - at: "23:41:00"
+    world: "occupancy.total_bodies"
+    state: 1
+    because: >-
+      Nought to one, in a sealed house, with nobody let in. This is the
+      increase the rule requires, and it is the only signal that distinguishes
+      this night from amma's trip to the kitchen at two in the morning. Bodies
+      do not appear in shut rooms; a count that rose means something came
+      through the envelope.
+
+  - at: "23:41:00"
+    entity: presence_living.mmwave_presence
+    state: "off"
+    because: >-
+      Forty seconds after a man climbed through the window, the living-room
+      node reports an empty room, correctly -- bed2 is behind a solid wall and
+      no radar reaches through one. bed2 itself has no node at all; the only
+      sensor with any claim on it is the bed1 radar reaching through the thin
+      partition, and its six-metre gate barely covers the far half of the room.
+      The world knows the count rose at 23:40:20; the hub cannot know it yet.
+      That gap is the honest limit of a three-node install and it is why the
+      alert below is asserted at 23:42:30, when he walks into a room that is
+      actually instrumented, and not at the instant of entry.
+
+  - at: "23:42:30"
+    entity: presence_bed1.mmwave_presence
+    state: "on"
+    because: >-
+      Two minutes in, he steps into bed1 and the house finally has him. This is
+      the first observation the hub could have made, and everything downstream
+      of it -- the count, the inference, the notification -- is dated from
+      here. An alert that claimed to have fired at 23:40 would be claiming
+      knowledge no sensor in this house possessed.
+
+  # --- the alert -------------------------------------------------------------
+  - at: "23:42:30"
+    alert: intruder
+    count: 1
+    where: {armed: true}
+    because: >-
+      One alert, and it carries the arming state that authorised it. Arming is
+      the term the sensors cannot supply -- it is the residents saying they are
+      not expecting anybody -- so an alert that does not record it cannot be
+      audited afterwards, and "why did my house alert" is a question the owner
+      will certainly ask.
+
+  - at: "23:42:30"
+    alert: intruder
+    count: 1
+    where: {bodies_before: 0, bodies_after: 1}
+    because: >-
+      The alert carries the arithmetic that produced it, both ends of it. This
+      is the whole rule made inspectable: not "motion in bed2" but "the house
+      contained nobody and now contains somebody". An alert that cannot show
+      its count going up was raised by some other rule, whatever its payload
+      claims.
+
+  - at: "23:42:30"
+    alert: intruder
+    count: 1
+    where: {entry_room: bed2, entry_inferred_from: presence}
+    because: >-
+      It names where the person appeared and admits how it knows. Phase 1 has
+      no reed switch, so "bed2" is where a target materialised in a house whose
+      count was nought, not where a contact broke. Saying so on the alert keeps
+      the owner from reading a confident claim into an inference, and keeps us
+      honest about which fields become firmer when Phase 2 fits contacts.
+
+  - at: "23:42:30"
+    alert: intruder
+    count: 1
+    where: {action: notify}
+    because: >-
+      The response is a notification to the owner's phone. The house has
+      inferred, from two sensors, that an unidentified person is inside -- and
+      the set of people who produce exactly this pattern includes a caretaker
+      who forgot his fob and a son home early from Bangalore. Only a human can
+      tell those from a burglar, so the design puts one in the loop rather than
+      acting on the guess.
+
+  - at: "23:42:30"
+    alert: siren
+    never: true
+    because: >-
+      Nothing sounded, and nothing may. A siren cannot be recalled, it wakes a
+      residential street at midnight, and the person who would have to apologise
+      for it is asleep in another time zone. Escalation is the owner's to
+      command from the app after looking at what the house is telling them; it
+      is not a decision a house is entitled to make about its own neighbours on
+      the strength of an inference.
+
+  # --- said once ------------------------------------------------------------
+  - at: "23:55:00"
+    alert: intruder
+    count: 1
+    because: >-
+      Still exactly one, after the person has walked through three more rooms
+      and tripped every sensor in the house. One intrusion is one alert. A hub
+      that re-raises per room turns a serious message into a stream the owner
+      silences, and the silencing outlives the burglary.
+
+  - at: "23:55:00"
+    world: "occupancy.total_bodies"
+    state: 1
+    because: >-
+      He is still inside. The alert is not a one-shot fired at an edge and then
+      forgotten -- the condition that raised it is continuously true, and any
+      later decision the owner makes from the app is being made about a house
+      that still has somebody in it.
+
+  - at: "23:55:00"
+    alert: siren
+    never: true
+    because: >-
+      Fifteen minutes later, still silent. Restated at the end because the
+      tempting failure is not sounding immediately, it is escalating after a
+      delay on the reasoning that the person is "still there" -- which is a
+      timer deciding to wake a street, on exactly the same guess, with the same
+      inability to tell a burglar from a caretaker.

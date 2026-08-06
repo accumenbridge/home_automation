@@ -1,0 +1,128 @@
+# Veyviz local stack.
+#
+# Phase 1 has exactly one thing worth running: the device simulator. It needs no
+# hardware, no broker, no database and no network beyond pip, which is the whole
+# point -- the scenarios are the specification, and a specification you cannot
+# run on a laptop on a train is a document, not a test.
+#
+# The services for Phases 3-6 are written out below, commented, with the
+# volumes, ports and depends_on edges they will need. They are commented rather
+# than absent so that adding the hub is uncommenting a block and writing its
+# Dockerfile, not redesigning the topology under time pressure. Every commented
+# block names the phase that turns it on.
+#
+#   docker compose run --rm sim              # run every scenario, exit non-zero on failure
+#   docker compose run --rm sim make test    # unit suite
+#   docker compose run --rm sim bash         # poke around
+
+name: veyviz
+
+services:
+  # ---------------------------------------------------------------- Phase 1
+  sim:
+    # A stock image, not a Dockerfile: the simulator's only dependencies are
+    # pytest and PyYAML, and a build step would be one more thing to keep in
+    # sync with requirements-dev.txt for no gain.
+    image: python:3.11-slim
+    working_dir: /app
+    volumes:
+      - .:/app
+      # Keeping pip's cache in a named volume makes a re-run take seconds
+      # instead of re-downloading the same three wheels every time.
+      - pip-cache:/root/.cache/pip
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      # Phase 3 sets this to 1 in CI, which promotes every hub-dependent
+      # scenario from PENDING to a hard failure.
+      VEYVIZ_REQUIRE_ALL: "${VEYVIZ_REQUIRE_ALL:-0}"
+    command: >
+      bash -lc "apt-get update -qq && apt-get install -y -qq --no-install-recommends make
+      && pip install --quiet -r requirements-dev.txt
+      && make check"
+
+  # ------------------------------------------------------- Phase 3: the hub
+  # The on-premises brain. Talks the ESPHome native API to the nodes on the LAN,
+  # holds every automation decision, and keeps working with the internet cut --
+  # which is why it is a service here and not a cloud endpoint.
+  #
+  # hub:
+  #   build: ./hub
+  #   working_dir: /app
+  #   volumes:
+  #     - ./hub:/app
+  #     - hub-data:/var/lib/veyviz          # local event store, survives restarts
+  #   environment:
+  #     VEYVIZ_DB_URL: postgresql://veyviz:veyviz@postgres:5432/veyviz
+  #     VEYVIZ_CLOUD_URL: http://cloud:8080
+  #     # Point the hub at the simulator instead of real nodes. The hub must not
+  #     # be able to tell the difference; if it can, the simulator is wrong.
+  #     VEYVIZ_DEVICE_BACKEND: sim
+  #   ports:
+  #     - "6052:6052"                        # ESPHome dashboard
+  #     - "8123:8123"                        # hub API / local UI
+  #   depends_on:
+  #     postgres:
+  #       condition: service_healthy
+  #   restart: unless-stopped
+
+  # ----------------------------------------------------- Phase 4: the cloud
+  # Remote access, fleet telemetry and the notification fan-out. Deliberately
+  # downstream of the hub: nothing here may be on the path of a light switch.
+  #
+  # cloud:
+  #   build: ./cloud
+  #   working_dir: /app
+  #   volumes:
+  #     - ./cloud:/app
+  #   environment:
+  #     DATABASE_URL: postgresql://veyviz:veyviz@postgres:5432/veyviz
+  #   ports:
+  #     - "8080:8080"
+  #   depends_on:
+  #     postgres:
+  #       condition: service_healthy
+  #   restart: unless-stopped
+
+  # -------------------------------------------------- Phase 4: the database
+  # postgres:
+  #   image: postgres:16-alpine
+  #   environment:
+  #     POSTGRES_USER: veyviz
+  #     POSTGRES_PASSWORD: veyviz
+  #     POSTGRES_DB: veyviz
+  #   volumes:
+  #     - postgres-data:/var/lib/postgresql/data
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "pg_isready -U veyviz"]
+  #     interval: 5s
+  #     timeout: 3s
+  #     retries: 10
+  #   restart: unless-stopped
+
+  # ------------------------------------------------ Phase 6: edge vision
+  # Camera inference on the local box. Frames never leave the house; only events
+  # do. It gets a device mapping for the accelerator and, when there is one, a
+  # GPU reservation -- both of which are why this is its own service rather than
+  # a thread inside the hub.
+  #
+  # edge-vision:
+  #   build: ./edge-vision
+  #   working_dir: /app
+  #   volumes:
+  #     - ./edge-vision:/app
+  #     - vision-models:/models
+  #   environment:
+  #     VEYVIZ_HUB_URL: http://hub:8123
+  #   # devices:
+  #   #   - /dev/dri:/dev/dri                # iGPU / VAAPI
+  #   #   - /dev/bus/usb:/dev/bus/usb        # Coral / NPU stick
+  #   depends_on:
+  #     - hub
+  #   restart: unless-stopped
+
+volumes:
+  pip-cache:
+  # hub-data:
+  # postgres-data:
+  # vision-models:

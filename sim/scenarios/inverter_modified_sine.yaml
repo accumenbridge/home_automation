@@ -1,0 +1,239 @@
+# The cheap inverter in the corner of the utility room is the reason the
+# metering code has a hole in it, on purpose.
+#
+# A BL0940 works out RMS voltage and active power by sampling and integrating
+# on the assumption that what it is looking at is a sinusoid. Feed it the
+# stepped square-ish output of a 12 000-rupee home inverter and the arithmetic
+# is still performed, still returns a number, and that number is wrong by a
+# margin that moves with the load. There is no calibration constant that fixes
+# it -- the error is not a gain, it is a broken premise.
+#
+# So the meter stops talking about voltage and power for the duration, and it
+# keeps talking about current, because current sensing does not care what shape
+# the waveform is. Half a meter still working is the honest answer; a meter that
+# went completely silent would be throwing away a measurement it can still
+# trust, and one that kept publishing volts would be feeding a plausible lie
+# into the tariff engine, where nobody would ever catch it.
+#
+# The run is an ordinary Kerala evening: two loads on, KSEB drops out, the
+# inverter picks the house up for half an hour, mains returns.
+name: inverter_modified_sine
+description: >-
+  On the inverter's modified sine wave the BL0940s publish UNAVAILABLE for
+  voltage and power, keep publishing current, and resume in full when mains
+  returns.
+house: default
+start: "2025-06-01 19:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "19:00"
+    action: switch.turn_on
+    target: light_living
+  - at: "19:00"
+    action: switch.turn_on
+    target: fan_living
+  - at: "19:05"
+    action: power.outage
+  - at: "19:06"
+    action: power.inverter_on
+  - at: "19:40"
+    action: power.restore
+
+assertions:
+  # --- clean mains: the meter is fully trusted --------------------------------
+  - at: "19:04"
+    world: "grid.rms_voltage_valid"
+    state: true
+    because: >-
+      On a utility sinusoid every register in the chip means what the datasheet
+      says it means. Establishing that here is what makes the silence later a
+      decision rather than a device that never worked.
+
+  - at: "19:04"
+    entity: sw_living.meter_voltage
+    min: 200.0
+    because: >-
+      A working meter reporting mains volts. If this were already unavailable
+      the rest of the scenario would be proving nothing about waveforms.
+
+  - at: "19:04"
+    entity: sw_living.meter_power
+    min: 50.0
+    because: >-
+      A 60 W fan and a 12 W lamp are drawing, and the CT around this module's
+      feed sees them. The load is real, which is what makes its disappearance
+      from the power register worth complaining about.
+
+  # --- carried by the inverter ------------------------------------------------
+  - at: "19:07"
+    world: "grid.waveform.value"
+    state: "modified_sine"
+    because: >-
+      This is what most inverters in Kerala homes actually synthesise. Pure sine
+      units exist and cost twice as much; the product has to be correct on the
+      hardware customers own, not on the hardware we would prefer them to own.
+
+  - at: "19:07"
+    world: "grid.supply_present"
+    state: true
+    because: >-
+      The house is energised. Everything asserted below happens while the lights
+      are on and the fan is turning -- this is not an outage, it is a house
+      running on a supply its meters cannot characterise.
+
+  - at: "19:07"
+    entity: sw_living.meter_voltage
+    unavailable: true
+    because: >-
+      The chip integrates assuming a sinusoid and is not being fed one, so the
+      voltage register holds arithmetic performed on a false premise. Silence is
+      the only honest output; a number here would be indistinguishable from a
+      good reading and would quietly poison every kWh figure downstream.
+
+  - at: "19:07"
+    entity: sw_living.meter_power
+    unavailable: true
+    because: >-
+      Active power is derived from the same integration as voltage, so it
+      inherits the same broken premise. Publishing one and suppressing the other
+      would let anybody reconstruct the suppressed one by division.
+
+  - at: "19:07"
+    entity: sw_living.meter_current
+    min: 0.1
+    because: >-
+      Current sensing is a shunt measurement that does not care about waveform
+      shape, so it survives the changeover intact. A meter that went completely
+      dark on the inverter would be discarding a measurement it can still
+      stand behind, and the hub needs it to know the house is drawing anything
+      at all.
+
+  - at: "19:07"
+    entity: sw_living.meter_energy
+    available: true
+    because: >-
+      The lifetime total is still a known quantity -- it simply stops growing
+      while nothing can be integrated. Marking it unavailable would claim the
+      accumulated kWh had become unknown, which is a different and untrue thing
+      to say about a figure a customer reconciles against a KSEB bill.
+
+  - at: "19:07"
+    entity: db.meter_a_voltage
+    unavailable: true
+    because: >-
+      The same chip on the incomer CT, behind the main switch, reaches the same
+      conclusion. Waveform validity is a property of the supply, not of one
+      board, so a house cannot end up with one meter trusting the inverter and
+      another refusing it.
+
+  - at: "19:07"
+    entity: db.meter_a_current
+    min: 0.1
+    because: >-
+      The incomer clamp still sees the whole house drawing. This is what stops
+      the modified-sine rule from being mistaken for a dead board.
+
+  - at: "19:07"
+    entity: db.grid_voltage
+    approx: 0.0
+    tol: 0.001
+    because: >-
+      The mains sense sits on the utility side of the changeover, so it reads a
+      dead feed while the inverter carries the house. Zero volts there is a
+      measurement, not an unknown -- the sense circuit is powered, working and
+      correctly reporting that KSEB has nothing on the wire.
+
+  - at: "19:07"
+    entity: db.grid_frequency
+    unavailable: true
+    because: >-
+      Frequency is a property of a waveform and the mains side has no waveform
+      to have one. Zero hertz would be indistinguishable from a zero-cross
+      detector with a cut track, and an alarm built on that number would be
+      measuring our own fiction.
+
+  - at: "19:07"
+    entity: light_living
+    state: "on"
+    because: >-
+      A bistable relay holds its contact through the cut and senses it back at
+      boot, so the customer's lamp is where they left it. The metering hole is
+      the only thing the inverter changes about this room.
+
+  - at: "19:07"
+    world: "loads.fan_living.on"
+    state: true
+    because: >-
+      Current really is flowing, which is why the current reading above is not
+      zero. If the loads were dead the surviving half of the meter would be
+      publishing a truthful zero and the scenario would prove nothing.
+
+  - at: "19:08"
+    event: meter.energy_gap_start
+    where: {device: sw_living, meter: "meter_"}
+    count: 1
+    because: >-
+      The meter says out loud when it stopped being able to integrate, once, on
+      the transition. Anyone reconciling the lifetime total against a bill needs
+      the boundary of the missing interval, and a gap that had to be inferred
+      from absent readings would be a gap nobody reconciles.
+
+  # --- mains back -------------------------------------------------------------
+  - at: "19:41"
+    world: "grid.rms_voltage_valid"
+    state: true
+    because: >-
+      The changeover has handed the house back to a sinusoid, so the premise the
+      chip's arithmetic rests on is true again.
+
+  - at: "19:41"
+    entity: sw_living.meter_voltage
+    min: 200.0
+    because: >-
+      The reading returns on its own rather than staying latched at UNAVAILABLE.
+      A meter that needed a reboot to start trusting itself again would go
+      silent for the rest of the evening after every KSEB blink.
+
+  - at: "19:41"
+    entity: sw_living.meter_power
+    min: 50.0
+    because: >-
+      Power comes back with voltage, because they were suppressed for one shared
+      reason and that reason is gone.
+
+  - at: "19:41"
+    entity: db.meter_a_voltage
+    min: 200.0
+    because: >-
+      The incomer meter recovers in the same instant as the wall module. Both
+      were reading the same supply and neither holds a private opinion about it.
+
+  - at: "19:41"
+    entity: db.grid_frequency
+    approx: 50.0
+    tol: 0.01
+    because: >-
+      There is a waveform on the mains side again, so frequency is a measurable
+      quantity rather than an unknown one.
+
+  - at: "19:41"
+    world: "devices.sw_living.meter.unmetered_s"
+    min: 1800.0
+    max: 2100.0
+    because: >-
+      Roughly the thirty-four minutes the house spent on battery, counted rather
+      than estimated. The missing energy has to be a known quantity with a known
+      duration; otherwise the difference between "we could not measure this" and
+      "nothing was consumed" is lost, and the customer's bill is where it
+      surfaces.
+
+  - at: "19:41"
+    event: meter.energy_gap_end
+    where: {device: sw_living, meter: "meter_"}
+    count: 1
+    because: >-
+      The gap is closed as deliberately as it was opened, so the interval has
+      two ends and can be reasoned about after the fact.

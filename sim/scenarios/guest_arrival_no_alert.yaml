@@ -1,0 +1,214 @@
+# Somebody the house has never seen walks in through the front door at twenty
+# to eight, spends an hour and a half in it, and leaves. Nothing happens.
+#
+# This is the scenario that decides whether the product is livable. A guest
+# arriving at an occupied house produces every single signal an intruder
+# produces: an aperture opens, a new body appears, the total body count goes
+# up, and three people then move about the ground floor for ninety minutes.
+# The guest carries no phone the hub knows, taps no fob, and is by every
+# measurable property a stranger. If the rule were "a new body plus an entry",
+# this evening would fire an intruder alert, and so would every evening anybody
+# has visitors -- which is how a security system ends up muted.
+#
+# The rule is therefore narrower, and the extra term is arming state:
+#
+#   movement alone never alerts, ever, under any circumstances;
+#   an entry event plus an increase in the total body count alerts only while
+#   the house is armed.
+#
+# Both halves earn their place. Movement is discarded first because it is the
+# signal that is always present and never diagnostic -- a fan turning, a cat, a
+# curtain in the draught, a radar bleeding through a plasterboard wall from the
+# room next door. Arming state is what supplies the missing information, and it
+# is the only piece the house cannot measure: it is the residents saying "we
+# are not expecting anybody". Here they have not said it, because two of them
+# are sitting in the living room and the house is in Home mode. A visitor to an
+# occupied house is a visitor. That is not a deduction the sensors can make; it
+# is a deduction the arming state makes for them.
+name: guest_arrival_no_alert
+description: >-
+  A guest arrives at an occupied, unarmed house, moves through it for ninety
+  minutes with the family and leaves. Body count goes 2, 3, 2 and no alert is
+  ever raised.
+house: guardian-hub_visitors
+start: "2025-06-14 19:00"
+tick: 1
+seed: 0
+requires: [hub]
+
+timeline:
+  - at: "19:00"
+    action: log.mark
+    text: "amma and achan are in the living room; the house is in Home mode"
+
+  # --- the guest arrives -----------------------------------------------------
+  - at: "19:40:00"
+    action: door.open
+    which: front_door
+  - at: "19:40:10"
+    action: person.arrive
+    who: guest
+    room: living
+  - at: "19:40:30"
+    action: door.close
+    which: front_door
+
+  # --- ninety minutes of three people moving about --------------------------
+  - at: "19:45:00"
+    action: person.move
+    who: guest
+    to: kitchen
+  - at: "19:46:00"
+    action: person.move
+    who: amma
+    to: kitchen
+  - at: "20:05:00"
+    action: person.move
+    who: guest
+    to: living
+  - at: "20:06:00"
+    action: person.move
+    who: amma
+    to: living
+  - at: "20:30:00"
+    action: person.stir
+    who: guest
+  - at: "20:50:00"
+    action: person.stir
+    who: achan
+  - at: "21:10:00"
+    action: person.stir
+    who: guest
+
+  # --- and leaves ------------------------------------------------------------
+  - at: "21:30:00"
+    action: door.open
+    which: front_door
+  - at: "21:30:20"
+    action: person.leave
+    who: guest
+  - at: "21:30:40"
+    action: door.close
+    which: front_door
+  - at: "21:35:00"
+    action: log.mark
+    text: "two bodies again, nothing raised, nobody's evening interrupted"
+
+assertions:
+  # --- the baseline ----------------------------------------------------------
+  - at: "19:39:00"
+    world: "occupancy.total_bodies"
+    state: 2
+    because: >-
+      Two people, at home, before anything happens. Every claim below about the
+      count going up and coming back down is measured against this, and a rule
+      built on "the body count increased" is worthless unless the house knows
+      what it increased from.
+
+  - at: "19:39:00"
+    alert: intruder
+    count: 0
+    because: >-
+      Nothing has been raised on an ordinary Saturday evening. Stated so that a
+      later count of zero cannot be satisfied by an implementation that raises
+      alerts constantly and happens to have none in the window being checked.
+
+  # --- an entry, and a body count that goes up ------------------------------
+  - at: "19:41:00"
+    event: door.open
+    count: 1
+    where: {which: front_door}
+    because: >-
+      The front door really did open. This is one of the two terms in the alert
+      rule and it is satisfied here, in full, which is the entire point of the
+      scenario: the negative result below is not because the evidence was
+      absent but because the third term was.
+
+  - at: "19:41:00"
+    world: "occupancy.total_bodies"
+    state: 3
+    because: >-
+      And the count went from two to three. The second term of the rule is
+      satisfied too. An unfamiliar body entered the house through an opening
+      door -- identical, in every signal the house can measure, to a break-in.
+
+  - at: "19:41:00"
+    alert: intruder
+    count: 0
+    because: >-
+      And still nothing, because the house is not armed. Arming state is the
+      only term the sensors cannot supply, and it is the residents' own
+      statement that they are not expecting anybody. Two of them are sitting in
+      the room the guest walked into. A system that alerts here is a system
+      that alerts on its owners' friends, and it will be switched off inside a
+      week -- at which point it protects nothing at all.
+
+  # --- movement, in quantity, proves nothing --------------------------------
+  - at: "19:45:02"
+    entity: presence_living.pir
+    state: "on"
+    because: >-
+      The living-room PIR is tripping on a person who is not in the living room
+      -- the guest is walking into the kitchen, and kitchen and living are
+      open-plan with no partition between them. Motion, on its own, does not
+      even establish which room somebody is in, let alone whether they should
+      be there. This is the first reason movement is discarded before any rule
+      is applied to it.
+
+  - at: "20:07:00"
+    entity: presence_living.mmwave_target_count
+    min: 3
+    because: >-
+      Three targets in one room, moving, for an hour and a half. If the alert
+      rule contained any term at all of the form "unusual amount of movement",
+      this evening would trip it repeatedly. It contains no such term, and this
+      assertion is here to keep one from being added the first time somebody
+      asks for a "suspicious activity" feature.
+
+  - at: "20:30:02"
+    entity: presence_living.pir
+    state: "on"
+    because: >-
+      Still moving, forty minutes later. Sampled a second time at a distant
+      point in the evening so that the quiet result is a property of the whole
+      visit rather than of a lucky instant between two people's footsteps.
+
+  - at: "21:10:02"
+    alert: intruder
+    count: 0
+    because: >-
+      An hour and a half after an unrecognised person entered through the front
+      door, with three bodies moving in the house, the alert count is still
+      nought. This is the assertion the product's day-to-day tolerability rests
+      on, and it holds because the rule never had a movement term to begin
+      with.
+
+  # --- and the count closes out ---------------------------------------------
+  - at: "21:35:00"
+    world: "occupancy.total_bodies"
+    state: 2
+    because: >-
+      Two, three, two. Conservation of bodies over the whole evening: the guest
+      who came in went out again, and the house ends as it began. An evening
+      that closed at three would be a different story -- somebody stayed -- and
+      the arithmetic is what makes that a question the house can even ask.
+
+  - at: "21:35:00"
+    alert: intruder
+    never: true
+    because: >-
+      Not one intruder alert in two and a half hours containing a door opening
+      twice, an unknown body entering and leaving, and three people moving
+      through four rooms. Movement alone never alerts. Only an entry together
+      with a body count that rose while the house was armed does, and this
+      house was never armed.
+
+  - at: "21:35:00"
+    alert: siren
+    never: true
+    because: >-
+      Nor did anything sound. Stated separately from the intruder alert because
+      the two failures have very different costs: a spurious notification is an
+      annoyance the owner dismisses, and a siren at half past nine over a
+      friend's visit is a house that gets unplugged from the wall the same
+      night.

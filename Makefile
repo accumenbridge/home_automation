@@ -30,6 +30,10 @@ coverage: ## Run tests with coverage thresholds enforced
 	$(PYTEST) sim/tests -q \
 	  --cov=sim --cov-report=term-missing --cov-fail-under=80
 
+.PHONY: mutation
+mutation: ## Prove the safety scenarios can actually fail
+	$(PY) tools/mutation_check.py
+
 .PHONY: lint
 lint: lint-python ## Lint everything that exists at this phase
 
@@ -47,7 +51,7 @@ hardware: ## Switch from simulated devices to real hardware
 	@echo "hardware: available once firmware exists (Phase 2)"
 
 .PHONY: check
-check: lint test sim ## Everything CI runs
+check: lint test sim mutation ## Everything CI runs
 
 .PHONY: clean
 clean: ## Remove caches

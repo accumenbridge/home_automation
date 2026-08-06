@@ -1,0 +1,248 @@
+# The caretaker let himself in at half past nine and left at quarter past ten.
+#
+# For an owner four thousand kilometres away, this is the single most valuable
+# thing the house can tell them, and it is also the one thing a motion sensor
+# cannot say on its own.  A radar can report that a body was in the living room
+# for forty-five minutes.  It cannot say whose body, and it cannot say whether
+# that body was supposed to be there.  An NFC fob at the door can say who, but
+# a fob is only a claim -- somebody could tap it and walk away, or tap it and
+# hold the door for four other people.
+#
+# So the visit record is built from both.  The tap opens and closes the visit
+# and names the person; the presence nodes independently confirm that a body
+# actually entered, moved through the house, and left.  Where they agree, the
+# owner gets a fact.  Where they would disagree -- a tap with no body, a body
+# with no tap -- the disagreement is itself the interesting event, and the only
+# way to have it available is to record both signals separately rather than
+# collapsing them into one "someone was here" flag at the edge.
+#
+# Note what is deliberately absent: nothing switched.  Guardian mode watches an
+# empty house; it does not greet the caretaker with the lights.  A relay moving
+# during this run would mean a device had formed an opinion about visitors, and
+# a device that decides who to let in is a device that lets people in when the
+# network is down.
+name: caretaker_nfc_visit
+description: >-
+  The caretaker taps in, walks the empty house for forty-five minutes and taps
+  out; the visit is logged with its duration and corroborated by presence.
+house: guardian-hub_visitors
+start: "2025-06-20 09:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "09:00"
+    action: person.leave
+    who: amma
+  - at: "09:00"
+    action: person.leave
+    who: achan
+  - at: "09:00"
+    action: log.mark
+    text: "house empty, family abroad, Guardian mode watching"
+
+  # --- the visit -------------------------------------------------------------
+  - at: "09:30:00"
+    action: nfc.tap
+    who: raju
+  - at: "09:30:02"
+    action: door.open
+    which: front_door
+  - at: "09:30:10"
+    action: person.arrive
+    who: raju
+    room: living
+  - at: "09:30:40"
+    action: door.close
+    which: front_door
+  - at: "09:36:00"
+    action: person.move
+    who: raju
+    to: kitchen
+  - at: "09:52:00"
+    action: person.move
+    who: raju
+    to: utility
+  - at: "10:08:00"
+    action: person.move
+    who: raju
+    to: living
+  - at: "10:14:30"
+    action: door.open
+    which: front_door
+  - at: "10:14:50"
+    action: person.leave
+    who: raju
+  - at: "10:14:55"
+    action: door.close
+    which: front_door
+  - at: "10:15:00"
+    action: nfc.tap
+    who: raju
+
+assertions:
+  # --- before: the house is genuinely empty ---------------------------------
+  - at: "09:29:00"
+    world: "occupancy.total_bodies"
+    max: 0
+    because: >-
+      The baseline the visit is measured against. A house that already had a
+      body in it could not distinguish "the caretaker arrived" from "somebody
+      was already here", and every claim below about a body count going up
+      depends on knowing what it went up from.
+
+  - at: "09:29:00"
+    entity: presence_living.mmwave_presence
+    state: "off"
+    because: >-
+      And the sensor agrees the house is empty. A radar that reports presence
+      in an empty room would make the corroboration worthless -- it would
+      confirm every tap, including a false one, which is the same as confirming
+      nothing.
+
+  # --- the tap opens the visit ----------------------------------------------
+  - at: "09:30:01"
+    event: nfc.tap
+    count: 1
+    where: {who: raju, phase: "in"}
+    because: >-
+      A tap is recorded as an event in its own right, named and directional,
+      not folded into a visit record straight away. The owner is entitled to
+      know that a credential was presented even in the case where nothing else
+      about the visit looks normal.
+
+  - at: "09:30:01"
+    world: "occupancy.total_bodies"
+    max: 0
+    because: >-
+      One second after the fob was read, nobody has come in yet. The tap and
+      the entry are separate facts arriving at separate times, and keeping them
+      separate is what makes "a fob was tapped and nobody entered" -- a lost
+      fob being tested by somebody who found it -- a thing the house can say.
+
+  # --- and a body actually turns up -----------------------------------------
+  - at: "09:31:00"
+    world: "occupancy.total_bodies"
+    min: 1
+    because: >-
+      The body count went from nought to one. This is the fact the tap alone
+      could never establish: somebody is physically inside, not merely holding
+      a fob against a reader from the porch.
+
+  - at: "09:31:00"
+    entity: presence_living.mmwave_presence
+    state: "on"
+    because: >-
+      Corroboration from a sensor that has never heard of NFC. The tap says
+      who; the radar says that there is a who at all. Only where the two agree
+      does the owner get told "Raju was in the house", and building the record
+      from two independent signals is what stops a stolen fob from writing a
+      visit into the log by itself.
+
+  - at: "09:37:00"
+    entity: presence_living.mmwave_presence
+    state: "off"
+    because: >-
+      He is in the kitchen, which is open-plan to the living room -- no
+      partition at all -- and the living-room node has still lost him, because
+      a body across a 5.2 m room and then some sits past the node's configured
+      five-metre range gate. An unobstructed sightline is not the same thing as
+      coverage, and an installer who reasons about walls alone will hand the
+      customer a blind spot in a room they can see into.
+
+  - at: "09:53:00"
+    entity: presence_living.mmwave_presence
+    state: "off"
+    because: >-
+      In the utility room he is behind a solid wall as well as out of range, so
+      the living-room radar has no chance at all. A node going quiet means
+      "nothing in front of this sensor", never "the house is empty" -- and this
+      is the moment a naive Guardian implementation would decide the visit had
+      ended, twenty minutes early.
+
+  - at: "09:53:00"
+    entity: presence_bed1.mmwave_presence
+    state: "off"
+    because: >-
+      Nor does the other node in the house see him. For twenty minutes a man is
+      walking around inside a monitored property and not one sensor can find
+      him, which is the honest state of any real install: sensors cover rooms,
+      not houses.
+
+  - at: "09:53:00"
+    world: "occupancy.total_bodies"
+    min: 1
+    because: >-
+      And yet he is plainly still inside. The visit is bounded by the taps and
+      by the body count, never by whether some sensor currently has him in
+      view, which is exactly why the duration on the record comes from the fob
+      and not from the radar.
+
+  # --- the second tap closes it, with a duration ----------------------------
+  - at: "10:15:01"
+    event: nfc.tap
+    count: 2
+    where: {who: raju}
+    because: >-
+      Two taps, one visit. A single tap is a doorbell press; it is the pair
+      that has a beginning and an end, and an owner asking "how long was he
+      there" is asking a question only a pair can answer.
+
+  - at: "10:15:01"
+    event: caretaker.visit
+    count: 1
+    where: {who: raju, duration_s: 2700.0}
+    because: >-
+      Forty-five minutes, to the second, attributed to a named person. This is
+      the record the app shows and the reason the fob exists at all: not "there
+      was movement in your house this morning", which tells an owner abroad
+      nothing they can act on, but "Raju was inside for forty-five minutes",
+      which they can compare against what he told them he would do.
+
+  - at: "10:15:01"
+    event: caretaker.visit
+    count: 1
+    because: >-
+      Exactly one visit, not two. Walking between four rooms and passing in and
+      out of three sensors' coverage must not fragment into several visits --
+      a log that turns one man's morning into four arrivals is a log nobody
+      will read twice.
+
+  # --- after: the house is empty again, and nothing was touched -------------
+  - at: "10:16:00"
+    world: "occupancy.total_bodies"
+    max: 0
+    because: >-
+      Conservation of bodies, closed out. The count went nought, one, nought
+      across a visit bracketed by two taps from the same person, which is what
+      an unremarkable caretaker visit looks like arithmetically. Anything left
+      over -- a count of one after the tap out -- would mean somebody came in
+      with him and stayed.
+
+  - at: "10:16:00"
+    entity: presence_living.mmwave_presence
+    state: "off"
+    because: >-
+      The radar confirms the departure the same way it confirmed the arrival.
+      A visit that closed on the tap alone would leave an owner unable to tell
+      "he left" from "he tapped out and went back inside".
+
+  - at: "10:16:00"
+    event: relay.changed
+    never: true
+    because: >-
+      Not one relay moved in the whole visit. Guardian mode observes an empty
+      house; it does not switch lights on for a visitor, and no device in the
+      house has any business deciding that a body in the hall means the lamp
+      should come on. A device that acts on a visitor is a device that acts on
+      an intruder, and it would do so with the hub offline and nobody watching.
+
+  - at: "10:16:00"
+    world: "total_power_w"
+    max: 300.0
+    because: >-
+      Measured against the physics as well as the relays, because "no relay
+      logged a change" and "nothing is drawing current" are different claims.
+      The whole house is running the fridge and nothing else, before, during
+      and after a stranger to the system walked through four rooms of it.

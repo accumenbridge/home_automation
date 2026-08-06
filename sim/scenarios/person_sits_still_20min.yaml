@@ -1,0 +1,198 @@
+# The false negative that a PIR-only install produces every single evening.
+#
+# Somebody walks into bed1, sits down on the bed with a book, and does not move
+# again for twenty minutes.  A pyroelectric sensor measures *change* in infrared
+# across its two elements; a person holding still produces no change, so five
+# seconds after they stop the PIR's monostable drops and the room reads empty.
+# The occupant is sitting under the light when it goes out.  Everybody who has
+# lived with a motion-sensor light knows this failure, and it is the single
+# reason a 24 GHz radar is on the board at all.
+#
+# The radar's stationary gates pick up chest movement at millimetre scale, so it
+# holds the target for the whole twenty minutes without ever calling it moving.
+# That is the complement of mmwave_neighbour_bleed_through: there the radar was
+# right about a body and wrong about the room, here the PIR is right about the
+# room and wrong about whether anybody is in it.  Neither sensor is trustworthy
+# alone, and they fail in opposite directions, which is what makes the pair
+# worth fitting.
+#
+# The Phase 3 rule this establishes is the other half of the confirmation rule:
+# a PIR going quiet is never evidence that a room emptied. Only the radar
+# dropping presence may retire an occupancy state, and anything already ON stays
+# ON while mmwave_still holds.
+name: person_sits_still_20min
+description: >-
+  A person settles in bed1 and holds still. The PIR drops five seconds later and
+  stays dark; the radar holds stationary presence for the full twenty minutes.
+house: default
+start: "2025-06-01 21:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "21:00"
+    action: log.mark
+    text: "bed1 empty, nobody has been in it"
+  - at: "21:01"
+    action: person.move
+    who: amma
+    to: bed1
+  - at: "21:01:05"
+    action: person.stationary
+    who: amma
+  - at: "21:21:05"
+    action: log.mark
+    text: "twenty minutes without moving a muscle"
+
+assertions:
+  # --- the room really was empty --------------------------------------------
+  - at: "21:00:30"
+    entity: presence_bed1.mmwave_presence
+    state: "off"
+    because: >-
+      An empty bedroom before anybody walks in. A radar that reported presence
+      here would make every assertion after it meaningless, because a sensor
+      stuck on cannot be distinguished from a sensor holding a real target.
+
+  - at: "21:00:30"
+    entity: presence_bed1.pir
+    state: "off"
+    because: >-
+      Nothing has moved in this room, so there is nothing for a motion sensor to
+      report. This is the state the PIR will be back in twenty seconds from now,
+      with a person sitting in the room -- which is the whole problem.
+
+  # --- she walks in: both sensors agree -------------------------------------
+  - at: "21:01:01"
+    entity: presence_bed1.pir
+    state: "on"
+    because: >-
+      Walking through a room is exactly what a pyroelectric sensor is good at,
+      and it fires immediately. The PIR is not broken and is not badly placed --
+      it does the job it can do perfectly, and then the person sits down.
+
+  - at: "21:01:01"
+    entity: presence_bed1.mmwave_moving
+    state: "on"
+    because: >-
+      The radar's moving gates see the same walk. While somebody is in motion
+      the two sensors agree, which is why a walk-in test during commissioning
+      never reveals the fault this scenario is about.
+
+  - at: "21:01:01"
+    entity: presence_bed1.mmwave_distance
+    max: 420.0
+    because: >-
+      bed1 is 420 cm deep and the target is inside that, so this body is in the
+      room the node is mounted in. The contrast with the bleed-through scenario,
+      where the same node reported 499 cm, is the only thing in the raw data
+      that separates "somebody is here" from "somebody is next door".
+
+  # --- she sits down, and the PIR gives up ----------------------------------
+  - at: "21:01:12"
+    entity: presence_bed1.pir
+    state: "off"
+    because: >-
+      Seven seconds after she stopped, past the part's five-second retrigger
+      hold, the output pin has dropped. Nothing left the room. A rule that
+      treated a PIR falling edge as "the room is empty" would switch the light
+      off over the head of the person reading under it.
+
+  - at: "21:01:12"
+    entity: presence_bed1.mmwave_presence
+    state: "on"
+    because: >-
+      The radar is still holding her. This is the instant the two sensors part
+      company, and from here to the end of the run only the radar has anything
+      true to say about whether bed1 is occupied.
+
+  - at: "21:01:12"
+    entity: presence_bed1.mmwave_moving
+    state: "off"
+    because: >-
+      She genuinely is not moving, and the node says so rather than smearing the
+      Doppler window out to cover it. Moving and present are different
+      measurements and the module must not conflate them -- Phase 3 needs the
+      difference to tell a sleeping body from a walking one.
+
+  - at: "21:01:12"
+    entity: presence_bed1.mmwave_still
+    state: "on"
+    because: >-
+      Chest movement at millimetre scale still lands in the stationary gates
+      above the node's threshold. This one bit is the entire justification for
+      the cost of the LD2410 over a two-rupee PIR.
+
+  # --- and the radar holds, minute after minute -----------------------------
+  - at: "21:06"
+    entity: presence_bed1.mmwave_still
+    state: "on"
+    because: >-
+      Five minutes in. A stationary target is held continuously, not
+      re-acquired -- a sensor that dropped and re-latched would produce exactly
+      the flicker that makes people rip these systems out.
+
+  - at: "21:06"
+    entity: presence_bed1.pir
+    state: "off"
+    because: >-
+      Five minutes of a person sitting in the room and the motion sensor has
+      reported an empty room for four and a half of them. This is the false
+      negative measured, not argued about.
+
+  - at: "21:11"
+    entity: presence_bed1.mmwave_still_energy
+    min: 15.0
+    because: >-
+      Not a marginal return skating along the threshold: the stationary energy
+      is comfortably above the node's sensitivity, so holding this target
+      requires no optimism from the module and no hysteresis from the hub.
+
+  - at: "21:11"
+    entity: presence_bed1.mmwave_target_count
+    state: 1
+    because: >-
+      One body, held steadily. A count that wandered between 0 and 1 would let a
+      dwell timer reset itself and reintroduce the flicker the radar was fitted
+      to remove.
+
+  - at: "21:16"
+    entity: presence_bed1.pir
+    state: "off"
+    because: >-
+      Fifteen minutes. The PIR has now been wrong for longer than most lighting
+      timeouts are set to, which is why the timeout is not the fix.
+
+  # --- twenty minutes, the number in the scenario name ----------------------
+  - at: "21:21"
+    entity: presence_bed1.mmwave_presence
+    state: "on"
+    because: >-
+      Twenty unbroken minutes of held presence. Phase 3 may retire an occupancy
+      state only when this bit clears, never when the PIR clears, and this run
+      is the evidence that the two events are nowhere near each other.
+
+  - at: "21:21"
+    entity: presence_bed1.pir
+    state: "off"
+    because: >-
+      Twenty minutes dark, with somebody in the room the whole time. A PIR
+      falling edge carries no information about occupancy at all; it means only
+      that nothing has moved recently.
+
+  - at: "21:21"
+    entity: presence_bed1.mmwave_distance
+    max: 420.0
+    because: >-
+      Still inside the room's depth, so the target the radar is holding is the
+      person in bed1 and not a neighbour bleeding through the partition. Without
+      this the run could be passing on the wrong body.
+
+  - at: "21:21"
+    world: "people.amma.room"
+    state: "bed1"
+    because: >-
+      Ground truth, stated against the house rather than against a sensor: she
+      never left. Everything above is a claim about what the silicon could and
+      could not see about a fact this line establishes independently.

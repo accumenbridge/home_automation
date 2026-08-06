@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from sim.world.occupancy import PartitionKind
+from sim.util import clamp as _clamp
 
 __all__ = ["Room", "heat_index"]
 
@@ -251,7 +252,3 @@ def heat_index(temp_c: float, rh: float) -> float:
     elif rh > 85.0 and 80.0 <= t_f <= 87.0:
         hi_f += ((rh - 85.0) / 10.0) * ((87.0 - t_f) / 5.0)
     return (hi_f - 32.0) * 5.0 / 9.0
-
-
-def _clamp(value: float, low: float, high: float) -> float:
-    return low if value < low else high if value > high else value

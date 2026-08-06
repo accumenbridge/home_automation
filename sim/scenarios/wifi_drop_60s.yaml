@@ -1,0 +1,187 @@
+# Sixty seconds with no WiFi, which in a Kerala monsoon is a Tuesday.
+#
+# Two separate promises are under test and they belong together because the
+# second one is only tolerable if the first one holds.
+#
+# The first is that the house does not stop working when the network does. The
+# wall-switch reflex is a GPIO edge driving a relay on the same chip: no AP, no
+# hub, no round trip, nothing to be down. This scenario cuts the radio out from
+# under a node that had a live native-API session on it -- the harness connects
+# a client to every device at build time -- and then presses the switch.
+#
+# The second is that the hub side comes back on aioesphomeapi's real backoff
+# schedule and not on a timer we found convenient: 2, 3, 6, 10, 19, 34 seconds,
+# which puts the successful reconnection seventy-four seconds after the drop --
+# a full fourteen seconds after the AP returned. That lateness is the assertion.
+# A client that reconnected the instant the radio came back would be one that
+# had been retrying every second all along, and thirty nodes doing that through
+# an hour-long ISP outage is a hundred thousand connection attempts against an
+# ESP32 that is trying to run a house.
+name: wifi_drop_60s
+description: >-
+  The radio drops for sixty seconds: the wall switch still drives the relay, and
+  the API client returns on the real backoff schedule rather than the instant
+  the AP is back.
+house: default
+start: "2025-06-01 20:00"
+tick: 1
+seed: 0
+
+requires: []
+
+timeline:
+  - at: "20:05:00"
+    action: wifi.drop
+    target: all
+    duration: "60s"
+    reason: "monsoon squall took the AP down"
+  - at: "20:05:30"
+    action: wall.flip
+    target: light_living
+
+assertions:
+  # --- a live session, so the drop is a real drop -----------------------------
+  - at: "20:04:59"
+    world: "devices.sw_living.api.client_count"
+    state: 1
+    because: >-
+      The hub is actually connected before anything breaks. A scenario that
+      dropped a link nobody had established would prove that an absent client
+      stays absent, which nothing in the product depends on.
+
+  - at: "20:04:59"
+    entity: light_living
+    state: "off"
+    because: >-
+      The starting position of the lamp, recorded so that a later "on" can only
+      have come from the switch on the wall.
+
+  # --- radio gone, chip fine --------------------------------------------------
+  - at: "20:05:01"
+    world: "devices.sw_living.api.client_count"
+    state: 0
+    because: >-
+      Losing the AP takes the session with it, immediately and without a
+      lingering half-open connection. Everything below happens with the hub
+      genuinely unable to reach this node.
+
+  - at: "20:05:01"
+    entity: sw_living.wifi_signal
+    unavailable: true
+    because: >-
+      There is no association to measure an RSSI against. Reporting the last
+      number the radio happened to see would make a disconnected node look like
+      a healthy one on the hub's diagnostics page, which is where somebody goes
+      precisely when things are broken.
+
+  - at: "20:05:01"
+    entity: sw_living.status
+    state: "on"
+    because: >-
+      The radio is down; the chip is not. Conflating the two would mean every
+      brief AP hiccup reads as a device failure, and the customer would learn to
+      ignore the one signal that matters.
+
+  # --- the reflex -------------------------------------------------------------
+  - at: "20:05:31"
+    entity: light_living
+    state: "on"
+    because: >-
+      This is the promise the whole product is built around: a customer whose
+      router is unplugged still expects the light to come on when they press the
+      switch, and the only way to promise that is to keep the decision on the
+      same chip as the relay.
+
+  - at: "20:05:31"
+    world: "loads.light_living.on"
+    state: true
+    because: >-
+      The relay passed current rather than merely reporting that it had. With no
+      network in the picture the reported state is unverifiable from outside, so
+      the world is the only place left to check that something physical
+      happened.
+
+  - at: "20:05:31"
+    event: relay.changed
+    where: {load: light_living, source: wall}
+    count: 1
+    because: >-
+      The change is attributed to the GPIO input. If this said source=api the
+      reflex would be being driven over a link that was not there, and the
+      offline promise would be an accident of the test rig.
+
+  - at: "20:05:45"
+    world: "devices.sw_living.api.client_count"
+    state: 0
+    because: >-
+      Still nobody connected, forty-five seconds in, and the house has already
+      responded to a customer. The local path does not degrade while it waits
+      for the network; there is nothing to degrade.
+
+  # --- the AP comes back, the hub does not (yet) ------------------------------
+  - at: "20:06:01"
+    entity: sw_living.wifi_signal
+    available: true
+    because: >-
+      With the AP back there is an association to measure again, so the sensor
+      returns of its own accord instead of staying latched at UNAVAILABLE
+      waiting for something to poke it.
+
+  - at: "20:06:01"
+    world: "devices.sw_living.api.client_count"
+    state: 0
+    because: >-
+      The radio is up and the session is not, and that gap is the backoff doing
+      its job. A client that were busy-polling would already be back -- which is
+      exactly the behaviour that turns one AP reboot into a connection storm
+      across every node in the house.
+
+  - at: "20:06:13"
+    world: "devices.sw_living.api.client_count"
+    state: 0
+    because: >-
+      Thirteen seconds after the network returned the hub is still waiting out
+      the 34 second step of aioesphomeapi's schedule. Retrying on someone else's
+      timetable is what makes a fleet of thirty nodes survive a flapping AP.
+
+  - at: "20:06:15"
+    world: "devices.sw_living.api.client_count"
+    state: 1
+    because: >-
+      Seventy-four seconds after the drop -- 2+3+6+10+19+34 -- the client is back
+      without anybody intervening. The reconnection is automatic; only its
+      timing is deliberately unhurried.
+
+  - at: "20:06:15"
+    world: "devices.utility.api.client_count"
+    state: 1
+    because: >-
+      Every node the outage touched comes back, not just the one the scenario
+      was watching. A recovery path that only worked for the device under test
+      would leave the pump node silent until somebody restarted the hub.
+
+  - at: "20:06:15"
+    entity: light_living
+    state: "on"
+    because: >-
+      Reconnecting is not an event that changes anything about a load. The lamp
+      is where the customer left it, and the hub's return is not an excuse to
+      re-assert a state it remembers from before the drop.
+
+  - at: "20:06:15"
+    event: device.reboot
+    never: true
+    because: >-
+      A radio outage is not a device fault and must not be treated as one.
+      Stock ESPHome would reboot a node after fifteen minutes without an API
+      client; the Veyviz firmware disables that, because a hub outage that
+      lasted an hour would otherwise have every node in the house power-cycling
+      its relays on a loop.
+
+  - at: "20:06:15"
+    event: relay.changed
+    where: {load: light_living}
+    count: 1
+    because: >-
+      One relay movement in the whole run, the one a person caused. Nothing
+      about losing or regaining a network is permitted to move a contact.

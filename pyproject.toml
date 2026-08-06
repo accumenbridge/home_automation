@@ -1,0 +1,57 @@
+# Tool configuration only.
+#
+# Veyviz is not distributed as a Python package: `sim` is imported from the
+# repository root and the hub will ship as a container, not as a wheel. There is
+# deliberately no [build-system] or [project] table here, because declaring one
+# would invite `pip install .` to succeed and then silently shadow the working
+# tree during a test run.
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["sim/tests"]
+# The repository root must be importable so `from sim.clock import ...` resolves
+# the same way in CI, in an editor and from a bare `pytest` invocation.
+pythonpath = ["."]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = [
+    "--strict-markers",
+    "--strict-config",
+    # A test that fails is information; a test that errors during collection is
+    # a broken suite, so surface it immediately rather than after 300 others.
+    "-ra",
+]
+filterwarnings = [
+    # A DeprecationWarning from our own code is a defect we want to see fail,
+    # not a line scrolling past in the log.
+    "error::DeprecationWarning:sim.*",
+]
+markers = [
+    "slow: takes more than a second of host time (long virtual-time runs)",
+]
+
+[tool.coverage.run]
+source = ["sim"]
+branch = true
+omit = [
+    "sim/tests/*",
+    # The runner's __main__ guard and argparse plumbing are exercised by
+    # `make sim` in CI, not by the unit suite.
+    "*/__main__.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+precision = 1
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "\\.\\.\\.",
+]
+
+[tool.coverage.paths]
+source = ["sim", "*/sim"]

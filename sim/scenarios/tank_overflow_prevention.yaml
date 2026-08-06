@@ -1,0 +1,303 @@
+# The overhead tank is nearly full and somebody -- a schedule, a hub, a person
+# with a phone -- asks for the pump anyway.
+#
+# An overflowing terrace tank is not dramatic. It is a quiet stream down the
+# outside wall at two in the morning that nobody sees until the paint lifts and
+# the neighbours complain, and in a city on tanker water it is also somebody
+# else's fortnight of drinking water going into the drain. It is exactly the
+# kind of failure that a hub is well placed to prevent and badly placed to be
+# relied on for: the hub can be offline, mid-update, or simply wrong about a
+# level it last heard about an hour ago.
+#
+# So the refusal lives on the node, next to the contactor, and it is shaped the
+# same way the dry-run interlock is: the `pump` switch ACCEPTS the command and
+# holds it, and the contactor is what stays open. Those two entities disagreeing
+# is the only observable that separates "nobody asked" from "somebody asked and
+# the node said no" -- and the world is complicit, because sim/world/water.py
+# models a tank that will happily overflow on command. Delete the interlock and
+# this scenario floods the terrace.
+name: tank_overflow_prevention
+description: >-
+  With the tank near full the pump command is accepted and the contactor held
+  open at the 98 percent mark; when the household draws the level down the same
+  held command fills it again, and stops again.
+house: default
+start: "2025-06-01 05:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "05:00"
+    action: tank.set_level
+    pct: 94.0
+  - at: "05:00"
+    action: log.mark
+    text: "tank at 94 percent -- four minutes of pumping from the brim"
+  - at: "05:01"
+    action: switch.turn_on
+    target: pump
+  - at: "05:10"
+    action: tank.set_level
+    pct: 80.0
+  - at: "05:10"
+    action: log.mark
+    text: "morning draw takes the tank down to 80 percent"
+  - at: "05:21"
+    action: sensor.fault
+    device: utility
+    entity: tank_distance
+    mode: out_of_range
+  - at: "05:21"
+    action: log.mark
+    text: "the transducer stops hearing an echo -- ten seconds of blindness"
+  - at: "05:21:10"
+    action: sensor.fault
+    device: utility
+    entity: tank_distance
+    mode: none
+
+assertions:
+  # --- the pump does run: the interlock is not a refusal to start -------------
+  - at: "05:01:30"
+    entity: utility.pump
+    state: "on"
+    because: >-
+      The command was accepted and is being held. Everything below is about a
+      node refusing to obey a live instruction, which cannot be demonstrated
+      unless the instruction actually got through.
+
+  - at: "05:01:30"
+    entity: utility.pump_running
+    state: "on"
+    because: >-
+      With water in the sump and room in the tank there is nothing to refuse, so
+      the contactor simply closes. The interlock is a last resort, not a control
+      policy -- deciding when the pump ought to run is the hub's job in Phase 3,
+      where changing the answer does not mean reflashing a board bolted next to
+      a distribution board.
+
+  - at: "05:01:30"
+    entity: utility.pump_lockout
+    state: "none"
+    because: >-
+      Nothing is being blocked yet, and the node says so plainly rather than
+      leaving the hub to infer normality from the absence of a complaint.
+
+  - at: "05:01:30"
+    world: "tank.pump_running"
+    state: true
+    because: >-
+      Water is genuinely moving. Asserted against the physics rather than the
+      contactor so that "the pump is filling the tank" is a fact about the
+      house, not a device agreeing with itself.
+
+  # --- the refusal ------------------------------------------------------------
+  - at: "05:04"
+    entity: utility.pump_lockout
+    state: "overflow"
+    because: >-
+      The node names the reason it stopped. Without it the hub sees a pump that
+      was asked to run and is not running, which is indistinguishable from a
+      welded contactor, a blown motor fuse or a snapped control wire -- three
+      things that need an electrician and one that needs nothing at all.
+
+  - at: "05:04"
+    entity: utility.pump_running
+    state: "off"
+    because: >-
+      The contactor is open with the command still live. This is the interlock
+      doing the only thing it is allowed to do, which is refuse.
+
+  - at: "05:04"
+    entity: utility.pump
+    state: "on"
+    because: >-
+      The command is not cancelled, because the node was not asked to change its
+      mind -- it was asked to fill the tank, and it will as soon as that is a
+      safe thing to do. A node that silently dropped the request would need
+      somebody to notice and re-issue it.
+
+  - at: "05:04"
+    entity: utility.tank_full
+    state: "on"
+    because: >-
+      Full is a threshold on the same measurement the interlock reads, so the
+      two cannot disagree about the water. One number, one statement about the
+      tank.
+
+  - at: "05:04"
+    world: "tank.overflow_l"
+    max: 0.0
+    because: >-
+      Not one litre over the brim. This is the damage the interlock exists to
+      prevent, measured directly against the physics rather than inferred from
+      the contactor being open.
+
+  - at: "05:04"
+    world: "tank.level_pct"
+    max: 98.5
+    because: >-
+      It stopped at the mark, not somewhere past it. The ultrasonic is median
+      filtered over five samples, so a little overshoot is inherent and honest;
+      an interlock that needed the tank to be visibly overflowing before it
+      reacted would be too late by exactly the amount that matters.
+
+  - at: "05:04"
+    world: "tank.delivered_l"
+    min: 30.0
+    because: >-
+      The pump did real work before it was stopped. If it had been blocked from
+      the first second the scenario would be proving that a pump which never ran
+      cannot overflow anything.
+
+  - at: "05:04"
+    event: pump.overflow_blocked
+    count: 1
+    because: >-
+      Logged once, on the transition into lockout, not once per second. An
+      interlock that re-logged every tick would bury the moment that matters
+      under two hundred identical copies of itself.
+
+  # --- the household draws water: the same command resumes --------------------
+  - at: "05:11"
+    entity: utility.pump_lockout
+    state: "none"
+    because: >-
+      The interlock releases itself once there is room in the tank again. It is
+      a refusal, not a latch -- a lockout needing a human or a hub to clear it
+      would make somebody else responsible for a safety decision they might be
+      asleep for.
+
+  - at: "05:11"
+    entity: utility.pump_running
+    state: "on"
+    because: >-
+      The command that was refused seven minutes ago now closes the contactor,
+      which is what proves the earlier refusal was the interlock rather than a
+      command that never arrived.
+
+  - at: "05:11"
+    world: "loads.pump.on"
+    state: true
+    because: >-
+      The motor is genuinely energised again. Contactor state and current flow
+      have to agree the moment nothing is holding the contact open.
+
+  # --- and stops again --------------------------------------------------------
+  - at: "05:20"
+    entity: utility.pump_lockout
+    state: "overflow"
+    because: >-
+      Second fill, second refusal. The interlock is a standing condition rather
+      than a one-shot that a scenario can exhaust by tripping it once.
+
+  - at: "05:20"
+    event: pump.overflow_blocked
+    count: 2
+    because: >-
+      Exactly two transitions across two fill cycles. The count tracks events in
+      the house, not ticks of the clock.
+
+  - at: "05:20"
+    world: "tank.overflow_l"
+    max: 0.0
+    because: >-
+      Restated at the end of the run: across twenty minutes with a pump command
+      held on the whole time, nothing was ever spilled.
+
+  - at: "05:20"
+    entity: utility.tank_level
+    min: 97.0
+    because: >-
+      The tank is genuinely full and the sensor is inside the JSN-SR04T's
+      20..400 cm band, so it has no excuse to be unavailable. A refusal to pump
+      is only defensible while the node can still see the water.
+
+  - at: "05:20"
+    entity: geyser
+    state: "off"
+    because: >-
+      A full tank is not an instruction to heat it. Nothing commanded the geyser
+      and nothing on this node may command it on its own.
+
+  # --- and when the sensor stops seeing water, it says so ---------------------
+  #
+  # The interlock above is conditioned on a *trustworthy* level, and this is
+  # what that condition costs. A JSN-SR04T that hears no echo puts its timeout
+  # constant in the register -- a number, well formed, and not a distance. The
+  # node's whole answer to that is to stop claiming to know anything.
+  - at: "05:21:05"
+    entity: utility.tank_distance
+    unavailable: true
+    because: >-
+      Outside the part's 20..400 cm band the register holds a timeout, an echo
+      off the tank wall or ringdown from the transmit burst. None of those is a
+      distance, and publishing the number anyway would hand the hub a reading
+      that looks exactly like a real one.
+
+  - at: "05:21:05"
+    entity: utility.tank_level
+    unavailable: true
+    because: >-
+      A percentage derived from a timeout is a perfectly formatted percentage of
+      nothing. The level is a function of the distance and cannot be more
+      certain than the distance is.
+
+  - at: "05:21:05"
+    entity: utility.tank_full
+    unavailable: true
+    because: >-
+      ``tank_full`` is not an independent float switch, it is a threshold on the
+      same measurement, so it goes with it rather than holding its last value. A
+      flag that stayed 'on' from three seconds ago would be the most convincing
+      lie on the whole node.
+
+  - at: "05:21:05"
+    entity: utility.pump_lockout
+    state: "none"
+    because: >-
+      And the interlock stops refusing, which reads wrong and is right. Refusing
+      here would mean refusing on a level the node does not have -- a guess, and
+      the one thing rule 3 forbids outright. The node's honest position is "I
+      cannot see the water", published on four entities at once; deciding what to
+      do about a blind tank needs a forecast, a schedule and a household, none of
+      which are knowable from a distribution board.
+
+  - at: "05:21:05"
+    entity: utility.pump_running
+    state: "on"
+    because: >-
+      So the held command gets through and the motor turns. This is the exposure
+      a failed transducer creates, stated plainly rather than hidden behind an
+      interlock that would have been guessing: the hub is watching an
+      UNAVAILABLE level and a running pump, which is everything it needs to stop
+      the pump itself.
+
+  - at: "05:21:20"
+    entity: utility.tank_level
+    min: 97.0
+    because: >-
+      Ten seconds later the echo is back, the median filter has refilled with
+      real samples, and the level returns as a number again. The fault was the
+      sensor and nothing else -- the water never moved anywhere the node could
+      not account for.
+
+  - at: "05:21:20"
+    entity: utility.pump_lockout
+    state: "overflow"
+    because: >-
+      With the water visible again the refusal comes straight back, unprompted.
+      Nothing had to clear a latch and nothing had to re-issue the command; the
+      interlock is a standing condition evaluated against whatever the node can
+      currently see.
+
+  - at: "05:21:20"
+    world: "tank.overflow_l"
+    max: 0.0
+    because: >-
+      Ten blind seconds at thirty litres a minute is five litres into twenty
+      litres of headroom, so nothing was spilled -- but only because the
+      blindness was short. The margin is the point: an interlock that cannot see
+      is an interlock on a timer, and the number of seconds it survives is set by
+      the tank rather than by the firmware.

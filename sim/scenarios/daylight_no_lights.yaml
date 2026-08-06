@@ -1,0 +1,173 @@
+# Nobody wants a lamp switched on at noon.
+#
+# In Phase 3 that is a rule -- presence may only energise a light when the room
+# is below a lux threshold -- and the rule lives in the hub, where changing 300
+# to 200 after a customer complains is a config edit rather than reflashing a
+# board screwed to a wall.  Phase 1 has no hub, so this run cannot test the
+# rule.  What it can do, and what it does, is pin the two things the rule stands
+# on, so that when the rule arrives it has solid ground and a target number.
+#
+# First: the measurement supports a threshold at all.  A BH1750 behind an
+# ordinary Kerala window reads about 1150 lx at midday with the lamps off and
+# about 250 lx just after sunrise.  Those are far enough apart that 300 lx sits
+# cleanly between them -- it discriminates rather than hovering inside the noise
+# of a single number.  Had daylight indoors measured 310 lx the threshold would
+# be a coin toss, and the honest response would be to move it or to drop the
+# rule, not to ship it and blame the sensor.
+#
+# Second: nothing switched.  With a NullController attached, nothing *could*
+# have, and that is exactly the point worth stating plainly -- this run does not
+# prove that a hub declines to light a sunlit room, it proves that no light came
+# on and that no device took it upon itself to make one.  The presence node
+# publishes lux and occupancy and does nothing with either; the switch modules
+# move a relay when somebody asks and at no other time.  A relay.changed event
+# for a light load anywhere in this run would mean a device had grown a policy,
+# and that is a defect regardless of what the policy said.
+#
+# Phase 3 replaces the controller, keeps every assertion below, and adds the one
+# this file cannot make: that a confirmed occupant in a 1150 lx room is left in
+# the daylight.
+name: daylight_no_lights
+description: >-
+  At midday the living room reads well above the 300 lx threshold with every
+  lamp off, an occupant is present and confirmed, and no relay driving a light
+  load changes state anywhere in the run.
+house: default
+start: "2025-06-01 07:00"
+tick: 1
+seed: 0
+requires: []
+
+timeline:
+  - at: "07:00"
+    action: log.mark
+    text: "just after sunrise; every lamp in the house is off and stays off"
+  - at: "11:59:58"
+    action: person.stir
+    who: amma
+  - at: "12:00:05"
+    action: log.mark
+    text: "noon, amma in the living room, nothing switched"
+
+assertions:
+  # --- dawn: the threshold has to mean something -----------------------------
+  - at: "07:00"
+    entity: presence_living.illuminance
+    max: 300.0
+    because: >-
+      Just after sunrise the same sensor in the same room reads below the
+      threshold. Without this the midday figure would only show that a number
+      can be large; the pair shows that 300 lx separates two states of the room
+      that a person would also describe differently.
+
+  - at: "07:00"
+    world: "loads.light_living.on"
+    state: false
+    because: >-
+      The dim reading is dim because it is early, not because a lamp is off that
+      would otherwise be on. Both ends of the comparison are measured with the
+      house in the same electrical state.
+
+  # --- midday: comfortably over the line -------------------------------------
+  - at: "12:00"
+    entity: presence_living.illuminance
+    min: 300.0
+    because: >-
+      This is the precondition the Phase 3 daylight rule reads. At noon the
+      living room is above the threshold on daylight alone, so a hub applying
+      "do not light a room that is already lit" has an unambiguous input rather
+      than a marginal one it would have to hysteresis its way around.
+
+  - at: "12:00"
+    entity: presence_living.illuminance
+    min: 800.0
+    because: >-
+      Not marginal -- nearly four times the threshold. A rule sitting this far
+      from its trip point survives a dirty sensor, a curtain half drawn and a
+      monsoon overcast without becoming a coin toss, which is what makes 300 lx
+      defensible as a shipped default.
+
+  - at: "12:00"
+    world: "loads.light_living.on"
+    state: false
+    because: >-
+      Every lux above is daylight through a window. Had the lamp been on it
+      would have contributed 320 lx of its own and the room would have cleared
+      the threshold partly on the strength of the light the rule is deciding
+      about, which is circular.
+
+  - at: "12:00"
+    world: "loads.light_bed1.on"
+    state: false
+    because: >-
+      Nothing anywhere else in the house lit either. The claim is about the
+      whole installation being quiet, not about one room the assertions happen
+      to point at.
+
+  # --- and somebody is actually in the room ----------------------------------
+  - at: "12:00"
+    entity: presence_living.pir
+    state: "on"
+    because: >-
+      A confirmed occupant, PIR and all, standing in a room reading over a
+      thousand lux. This is the case where a presence-only rule would switch a
+      lamp on in full sunlight, and it is the case Phase 3 has to get right;
+      Phase 1's job is to make sure the scenario reaches it.
+
+  - at: "12:00"
+    entity: presence_living.mmwave_presence
+    state: "on"
+    because: >-
+      The radar agrees with the PIR, so occupancy is not in question here. The
+      only thing standing between this room and a lit lamp in Phase 3 is the lux
+      reading, which is precisely the rule being specified.
+
+  # --- nothing switched, anywhere, all morning -------------------------------
+  - at: "12:00:10"
+    event: relay.changed
+    where: {load: light_living}
+    never: true
+    because: >-
+      Five hours, an occupied room, and the living-room light relay never moved.
+      With a NullController attached nothing could have moved it, which is the
+      honest Phase 1 statement of "lights do not come on in daylight": no policy
+      ran, so no policy is what kept the lamp off. In Phase 3 this same line
+      becomes the real test, with a live hub that had every reason to act and a
+      lux reading that told it not to.
+
+  - at: "12:00:10"
+    event: relay.changed
+    where: {load: light_bed1}
+    never: true
+    because: >-
+      The bedroom light too. A device that had quietly grown its own occupancy
+      logic would most likely show it in the room with the presence node bolted
+      to the wall, so that is the room to check hardest.
+
+  - at: "12:00:10"
+    event: relay.changed
+    where: {load: light_outdoor}
+    never: true
+    because: >-
+      And the outdoor light, which has the strongest excuse of the three to be
+      on a timer somewhere in firmware. Dusk-to-dawn switching is a hub decision
+      like every other, because it depends on where the house is and what the
+      neighbours can see, and neither of those is known to a switch module.
+
+  - at: "12:00:10"
+    event: relay.changed
+    never: true
+    because: >-
+      No relay in the house moved at all, not one channel. Stated without a
+      filter as well as with one, so a light load quietly renamed in a house
+      file could not slip past three assertions that each name a load that no
+      longer exists.
+
+  - at: "12:00:10"
+    world: "total_power_w"
+    max: 300.0
+    because: >-
+      The whole house is drawing only the fridge. Measured against the physics
+      rather than the relays, because "no relay changed" and "nothing is
+      consuming power" are different claims, and a light left energised by some
+      path that never logged an event would show up here and nowhere else.

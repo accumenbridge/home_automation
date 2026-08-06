@@ -1,0 +1,201 @@
+# The commissioning fault that decides the whole presence design.
+#
+# bed1 and bed2 are divided by a plasterboard partition, and the LD2410 in bed1
+# is configured out to six metres because the installer wanted the far corner of
+# the room covered.  Six metres from that sensor is not the far corner of bed1.
+# It is somebody else's bed.
+#
+# So when the daughter goes to sleep in bed2, the node in bed1 reports a target:
+# first moving, then stationary, holding steady for as long as she is lying
+# there.  Every number it publishes is correct.  The radar really is receiving a
+# return at 4.99 m; 24 GHz really does pass through plasterboard.  Nothing here
+# is a bug in the sensor and nothing here is noise -- run it again and it
+# happens again, because a wall does not move.
+#
+# The PIR eighty millimetres away on the same board sees nothing at all, because
+# infrared does not pass through plasterboard, ever, at any range.
+#
+# That disagreement is the entire specification for Phase 3.  A hub that turned
+# a light on because the radar said "presence" would light bed1 every night at
+# ten past ten for a person who is not in it -- and the customer would not
+# report it as a sensor fault, they would report it as the system being haunted.
+# Hence the rule: mmWave alone may never turn anything on.  Radar establishes
+# that a body is *still there*; a PIR confirmation establishes that the body is
+# *in this room*.  Only the two together may energise a load.
+#
+# Where the daughter lies down inside bed2 is drawn from the scenario's seeded
+# RNG, so it is reproducible but not hand-placed.  At seed 2 she settles 79 cm
+# past the partition, which the sensor in bed1 measures as 499 cm -- inside its
+# 600 cm reach.  At another seed she might be beyond it and the node would see
+# nothing, which is exactly the commissioning reality: whether your neighbour
+# trips your sensor depends on where their bed happens to be, and you find out
+# only after the install.
+name: mmwave_neighbour_bleed_through
+description: >-
+  A body in bed2 lights up bed1's radar, moving then stationary, while bed1's
+  PIR stays dark for the whole twenty minutes -- the contradiction that makes
+  PIR confirmation mandatory before any turn-on.
+house: default
+start: "2025-06-01 22:00"
+tick: 1
+seed: 2
+requires: []
+
+timeline:
+  - at: "22:00"
+    action: log.mark
+    text: "bed1 and bed2 both empty; the node in bed1 reaches 600 cm into a 420 cm room"
+  - at: "22:10"
+    action: person.move
+    who: amma
+    to: bed2
+  - at: "22:10:20"
+    action: person.stationary
+    who: amma
+  - at: "22:30"
+    action: log.mark
+    text: "twenty minutes asleep in the wrong bedroom"
+
+assertions:
+  # --- the room next door is genuinely empty first ---------------------------
+  - at: "22:05"
+    entity: presence_bed1.mmwave_presence
+    state: "off"
+    because: >-
+      Nobody is in either bedroom yet. Without this the run could not tell a
+      radar that bleeds through a wall from a radar that is simply stuck on, and
+      a sensor stuck on would pass every other assertion below it.
+
+  - at: "22:05"
+    entity: presence_bed1.mmwave_distance
+    unavailable: true
+    because: >-
+      No target means no range to report. A node that published 0 cm here would
+      be claiming something is touching the sensor, and any trend built on that
+      number would be averaging in a fiction.
+
+  # --- she walks in next door ------------------------------------------------
+  - at: "22:10:01"
+    entity: presence_bed1.mmwave_moving
+    state: "on"
+    because: >-
+      A walking body puts enough energy into the moving gates to clear the
+      threshold even after a thin partition has taken 45 percent of the return.
+      The bleed-through is not a marginal stationary whisper that better
+      sensitivity tuning would remove -- it is a confident detection of a real
+      person who is in a different room.
+
+  - at: "22:10:01"
+    entity: presence_bed1.pir
+    state: "off"
+    because: >-
+      Infrared does not pass through plasterboard. This is the same instant, the
+      same board, the same person, and the two sensors flatly contradict each
+      other -- which is why the hub is not allowed to believe either one alone.
+
+  # --- she lies down, and the radar keeps her -------------------------------
+  - at: "22:11"
+    entity: presence_bed1.mmwave_presence
+    state: "on"
+    because: >-
+      A stationary body still returns energy into the stationary gates, so the
+      radar holds presence on somebody it can no longer see move. That hold is
+      exactly what the sensor is fitted for, and exactly what makes it dangerous
+      on its own when the wall it is holding through is not the room's wall.
+
+  - at: "22:11"
+    entity: presence_bed1.mmwave_still
+    state: "on"
+    because: >-
+      The stationary gates are above the node's 15 percent sensitivity even
+      through the partition. Raising that threshold until bed2 disappeared would
+      also lose a real sleeper in bed1's far corner, so sensitivity cannot be
+      the fix; the fix has to be a second sensor that cannot see through walls.
+
+  - at: "22:11"
+    entity: presence_bed1.mmwave_distance
+    min: 421.0
+    because: >-
+      bed1 is 420 cm deep. A return measured beyond that is by construction
+      behind the partition, so this number is the physical proof that the target
+      is not in the room the node is mounted in. Phase 3 has this figure and
+      still cannot use it alone -- a wardrobe 4.5 m away would read the same.
+
+  - at: "22:11"
+    entity: presence_bed1.mmwave_distance
+    max: 600.0
+    because: >-
+      The target is inside the node's configured reach, which is the only reason
+      it is reported at all. Set this node to 400 cm and the whole failure
+      vanishes -- the range configuration is a commissioning decision with a
+      privacy consequence, not a tuning knob.
+
+  - at: "22:11"
+    entity: presence_bed1.mmwave_target_count
+    state: 1
+    because: >-
+      Exactly one body, counted through a wall. If the module reported two the
+      scenario would be measuring a ghost target rather than the neighbour.
+
+  - at: "22:11"
+    entity: presence_bed1.pir
+    state: "off"
+    because: >-
+      Five seconds after the last motion the PIR's monostable has dropped, and
+      it never rose in the first place, because the motion was on the far side
+      of a wall. The pyroelectric sensor is the only thing on this board that
+      can answer the question "is the body in THIS room", and its answer is no.
+
+  # --- and holds, for as long as she is there --------------------------------
+  - at: "22:20"
+    entity: presence_bed1.mmwave_presence
+    state: "on"
+    because: >-
+      Ten minutes on and the radar has not blinked. A hub applying a dwell timer
+      to mmWave alone would by now be more confident, not less, that bed1 is
+      occupied -- the false positive gets stronger with time, which is the
+      opposite of how a safeguard should behave.
+
+  - at: "22:20"
+    entity: presence_bed1.pir
+    state: "off"
+    because: >-
+      Ten minutes and not one pulse. A PIR that has stayed dark while a radar
+      has held presence is the signature of a bleed-through, and it is the
+      signature Phase 3 keys the confirmation rule on.
+
+  - at: "22:30"
+    entity: presence_bed1.mmwave_still
+    state: "on"
+    because: >-
+      Twenty minutes of held stationary presence in an empty room. Any policy
+      keyed on radar alone would have acted several times over by now.
+
+  - at: "22:30"
+    entity: presence_bed1.pir
+    state: "off"
+    because: >-
+      Twenty minutes of nothing. The two sensors have disagreed continuously for
+      the entire run and neither is faulty, so the disagreement is not something
+      a hub can wait out -- it has to be resolved by rule, and the rule is that
+      the PIR gets the casting vote on turning things ON.
+
+  - at: "22:30"
+    world: "people.amma.room"
+    state: "bed2"
+    because: >-
+      Ground truth: she was in bed2 the whole time. Asserted against the world
+      rather than against a sensor so that "the radar is wrong about the room"
+      is a statement about the house and not two devices agreeing with each
+      other.
+
+  - at: "22:30"
+    event: relay.changed
+    where: {load: light_bed1}
+    never: true
+    because: >-
+      Nothing switched, and in Phase 1 nothing could have -- the run attaches a
+      NullController, so this records the precondition rather than the policy.
+      When Phase 3 puts a real hub behind these entities this assertion becomes
+      the actual test of the confirmation rule: radar held presence for twenty
+      minutes, the PIR never confirmed it, and the bedside light stayed off.
