@@ -1,0 +1,11 @@
+# Living room 4-channel switch module.
+substitutions:
+  device_name: veyviz-sw-living
+  friendly_name: Living Room Switch
+  ch1_name: Relay1
+  ch2_name: Relay2
+  ch3_name: Relay3
+  ch4_name: Relay4
+
+packages:
+  switch4: !include ../packages/switch4.yaml

@@ -47,3 +47,12 @@ node_modules/
 *.swp
 .DS_Store
 Thumbs.db
+
+# Real per-install credentials -- never committed
+firmware/secrets.yaml
+
+# Local ESPHome toolchain
+.venv-esphome/
+.esphome/
+firmware/devices/secrets.yaml
+firmware/packages/secrets.yaml

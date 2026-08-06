@@ -589,7 +589,7 @@ class VirtualDevice:
         if with_hold:
             hold = self.api.add(
                 f"hold{channel.index}",
-                f"{channel.name} Manual Hold",
+                f"Hold{channel.index}",
                 EntityKind.SWITCH,
                 icon="mdi:hand-back-right",
                 entity_category="config",
@@ -607,7 +607,7 @@ class VirtualDevice:
     ) -> WallSwitchInput:
         entity = self.api.add(
             object_id or f"wall{index}",
-            f"Wall Switch {index}",
+            f"Wall{index}",
             EntityKind.BINARY_SENSOR,
             entity_category="diagnostic",
         )

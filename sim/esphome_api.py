@@ -20,6 +20,7 @@ is exactly what :meth:`Entity.publish` sets.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, Iterable, List, Optional
@@ -110,6 +111,11 @@ class EntityKind(str, Enum):
     VALVE = "valve"
 
 
+#: ESPHome keeps letters, digits, hyphen and underscore; everything else
+#: becomes an underscore.
+_DISALLOWED_OBJECT_ID_CHARS = re.compile(r"[^a-zA-Z0-9-_]")
+
+
 def esphome_object_id(name: str) -> str:
     """Derive an object_id from an entity name exactly as ESPHome does.
 
@@ -121,17 +127,12 @@ def esphome_object_id(name: str) -> str:
     friendly per-room naming in the hub. Per-install names would mean per-install
     object_ids, and nothing downstream could be diffed against a manifest.
     """
-    out = []
-    for char in name:
-        if char == " ":
-            out.append("_")
-        elif "A" <= char <= "Z":
-            out.append(char.lower())
-        elif char.islower() or char.isdigit():
-            out.append(char)
-        else:
-            out.append("_")
-    return "".join(out)
+    # Transcribed from esphome/helpers.py: sanitize(snake_case(name)), which in
+    # turn mirrors str_sanitize(str_snake_case(...)) in helpers.cpp. Note that a
+    # hyphen survives sanitisation -- an earlier hand-rolled version replaced it
+    # with an underscore and would have diverged on any hyphenated name.
+    snake = name.replace(" ", "_").lower()
+    return _DISALLOWED_OBJECT_ID_CHARS.sub("_", snake)
 
 
 class EntityNamingError(ValueError):

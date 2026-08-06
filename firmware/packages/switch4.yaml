@@ -1,0 +1,275 @@
+# Four-channel in-wall switch module.
+#
+# RELAY DESIGN -- read this before changing anything below.
+#
+# The channels are bistable (latching) relays. They hold their contact with no
+# coil current, which matters for two reasons that both bite in Kerala: eight
+# modules of ordinary coil relays burn ~12.8 W continuously, which is about 94
+# hours of a 1200 Wh inverter battery spent on nothing but holding contacts;
+# and 1.6 W dissipated inside a sealed wall back-box has nowhere to go.
+#
+# A latching relay cannot be read back -- ESPHome has no way to sense a contact
+# position, and adding an aux contact would cost a GPIO per channel. It does not
+# need one. A latching relay only moves when its coil is pulsed, and only this
+# chip pulses it, so the contact cannot change while the chip is off. The state
+# saved in flash IS the contact position.
+#
+# That leaves exactly one gap: power lost between saving the state and pulsing
+# the coil. Two things close it.
+#
+#   1. WRITE-AHEAD. The publish comes BEFORE the pulse in every action below.
+#      Lose power in between and flash holds what the customer asked for while
+#      the contact still holds the old position -- which the next step repairs.
+#      Pulsing first and publishing second would do the opposite: flash would
+#      hold the OLD state and boot would silently undo the command.
+#
+#   2. BOOT RE-PULSE. restore_mode makes ESPHome call turn_on/turn_off at boot,
+#      which runs these same actions and re-pulses the coil to the remembered
+#      position. Pulsing a latching relay to where it already is does nothing,
+#      so this is idempotent -- and unlike sensing, it CORRECTS a divergence
+#      instead of merely reporting one. We assert the state rather than read it.
+#
+# Verified in the ESPHome source, not the docs: TemplateSwitch::setup() calls
+# turn_on()/turn_off() on the restored state, and write_state() fires the
+# turn_on_action/turn_off_action. (A separate `on_turn_on:` trigger does NOT
+# fire on restore -- do not move this logic there.)
+#
+# PIN BUDGET. Driving four latching relays needs eight coil lines (set + reset
+# per channel), which the ESP32-C3 does not have spare. A 74HC595 drives all
+# eight from three pins; a 74HC165 reads four wall switches plus four spare
+# inputs from three more. Six pins for sixteen I/O, against twelve pins for
+# twelve. The 165 is read in loop(), not on a poll interval, so the wall-switch
+# reflex keeps its sub-frame latency.
+
+substitutions:
+  device_type: switch4
+  # Coil pulse width. Datasheet minimum for the chosen part plus margin;
+  # confirm on the first bench unit and trim if the relay is faster.
+  relay_pulse: 30ms
+  # 74HC595 -- relay coil drive
+  sr_out_data_pin: GPIO3
+  sr_out_clock_pin: GPIO4
+  sr_out_latch_pin: GPIO5
+  # 74HC165 -- wall switch inputs
+  sr_in_data_pin: GPIO6
+  sr_in_clock_pin: GPIO7
+  sr_in_load_pin: GPIO10
+  ch1_name: Relay1
+  ch2_name: Relay2
+  ch3_name: Relay3
+  ch4_name: Relay4
+
+packages:
+  base: !include base.yaml
+  metering: !include metering.yaml
+
+sn74hc595:
+  - id: relay_sr
+    type: gpio
+    data_pin: ${sr_out_data_pin}
+    clock_pin: ${sr_out_clock_pin}
+    latch_pin: ${sr_out_latch_pin}
+    sr_count: 1
+
+sn74hc165:
+  - id: input_sr
+    data_pin: ${sr_in_data_pin}
+    clock_pin: ${sr_in_clock_pin}
+    load_pin: ${sr_in_load_pin}
+    sr_count: 1
+
+output:
+  - {platform: gpio, id: relay1_set,   pin: {sn74hc595: relay_sr, number: 0}}
+  - {platform: gpio, id: relay1_reset, pin: {sn74hc595: relay_sr, number: 1}}
+  - {platform: gpio, id: relay2_set,   pin: {sn74hc595: relay_sr, number: 2}}
+  - {platform: gpio, id: relay2_reset, pin: {sn74hc595: relay_sr, number: 3}}
+  - {platform: gpio, id: relay3_set,   pin: {sn74hc595: relay_sr, number: 4}}
+  - {platform: gpio, id: relay3_reset, pin: {sn74hc595: relay_sr, number: 5}}
+  - {platform: gpio, id: relay4_set,   pin: {sn74hc595: relay_sr, number: 6}}
+  - {platform: gpio, id: relay4_reset, pin: {sn74hc595: relay_sr, number: 7}}
+
+switch:
+  # --- channel 1 -------------------------------------------------------------
+  - platform: template
+    id: relay1
+    name: "${ch1_name}"
+    icon: mdi:lightbulb
+    optimistic: false
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - switch.template.publish: {id: relay1, state: true}
+      - output.turn_on: relay1_set
+      - delay: ${relay_pulse}
+      - output.turn_off: relay1_set
+    turn_off_action:
+      - switch.template.publish: {id: relay1, state: false}
+      - output.turn_on: relay1_reset
+      - delay: ${relay_pulse}
+      - output.turn_off: relay1_reset
+
+  - platform: template
+    id: relay2
+    name: "${ch2_name}"
+    icon: mdi:lightbulb
+    optimistic: false
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - switch.template.publish: {id: relay2, state: true}
+      - output.turn_on: relay2_set
+      - delay: ${relay_pulse}
+      - output.turn_off: relay2_set
+    turn_off_action:
+      - switch.template.publish: {id: relay2, state: false}
+      - output.turn_on: relay2_reset
+      - delay: ${relay_pulse}
+      - output.turn_off: relay2_reset
+
+  - platform: template
+    id: relay3
+    name: "${ch3_name}"
+    icon: mdi:fan
+    optimistic: false
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - switch.template.publish: {id: relay3, state: true}
+      - output.turn_on: relay3_set
+      - delay: ${relay_pulse}
+      - output.turn_off: relay3_set
+    turn_off_action:
+      - switch.template.publish: {id: relay3, state: false}
+      - output.turn_on: relay3_reset
+      - delay: ${relay_pulse}
+      - output.turn_off: relay3_reset
+
+  - platform: template
+    id: relay4
+    name: "${ch4_name}"
+    icon: mdi:fan
+    optimistic: false
+    restore_mode: RESTORE_DEFAULT_OFF
+    turn_on_action:
+      - switch.template.publish: {id: relay4, state: true}
+      - output.turn_on: relay4_set
+      - delay: ${relay_pulse}
+      - output.turn_off: relay4_set
+    turn_off_action:
+      - switch.template.publish: {id: relay4, state: false}
+      - output.turn_on: relay4_reset
+      - delay: ${relay_pulse}
+      - output.turn_off: relay4_reset
+
+  # --- manual holds ----------------------------------------------------------
+  # Raised by flipping a wall switch three times inside three seconds, and
+  # released automatically after two hours. The hub must check the hold before
+  # running any automation on that channel; the wall switch ignores it, because
+  # the hand on the switch outranks everything.
+  #
+  # RESTORE_DEFAULT_OFF, not ALWAYS_OFF: a triple flip means "leave this alone",
+  # and a two-second power blink discarding that would teach the customer the
+  # gesture is unreliable. The two-hour timer restarts on boot, which is the
+  # honest approximation -- the chip has no idea how long it was dark.
+  - platform: template
+    id: hold1
+    name: "Hold1"
+    icon: mdi:hand-back-right
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - delay: 2h
+      - switch.turn_off: hold1
+  - platform: template
+    id: hold2
+    name: "Hold2"
+    icon: mdi:hand-back-right
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - delay: 2h
+      - switch.turn_off: hold2
+  - platform: template
+    id: hold3
+    name: "Hold3"
+    icon: mdi:hand-back-right
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - delay: 2h
+      - switch.turn_off: hold3
+  - platform: template
+    id: hold4
+    name: "Hold4"
+    icon: mdi:hand-back-right
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - delay: 2h
+      - switch.turn_off: hold4
+
+binary_sensor:
+  # The wall-switch reflex. GPIO edge -> toggle the relay on the same chip. No
+  # network, no hub, no cloud, and nothing in this path can be made to depend on
+  # any of them.
+  #
+  # BOTH edges toggle. That is correct for the ordinary latching wall switches
+  # in Indian houses: the moment anyone uses the app, the switch's physical
+  # position stops matching the load, so "up means on" is already false and
+  # edge-triggered toggling is the only behaviour that stays sane.
+  - platform: gpio
+    id: wall1
+    name: "Wall1"
+    entity_category: diagnostic
+    pin: {sn74hc165: input_sr, number: 0, inverted: true}
+    filters: [delayed_on_off: 40ms]
+    on_state:
+      - switch.toggle: relay1
+      - lambda: |-
+          static uint32_t last = 0; static uint8_t n = 0;
+          if (millis() - last > 3000) n = 0;
+          last = millis();
+          if (++n >= 3) { id(hold1).turn_on(); n = 0; }
+
+  - platform: gpio
+    id: wall2
+    name: "Wall2"
+    entity_category: diagnostic
+    pin: {sn74hc165: input_sr, number: 1, inverted: true}
+    filters: [delayed_on_off: 40ms]
+    on_state:
+      - switch.toggle: relay2
+      - lambda: |-
+          static uint32_t last = 0; static uint8_t n = 0;
+          if (millis() - last > 3000) n = 0;
+          last = millis();
+          if (++n >= 3) { id(hold2).turn_on(); n = 0; }
+
+  - platform: gpio
+    id: wall3
+    name: "Wall3"
+    entity_category: diagnostic
+    pin: {sn74hc165: input_sr, number: 2, inverted: true}
+    filters: [delayed_on_off: 40ms]
+    on_state:
+      - switch.toggle: relay3
+      - lambda: |-
+          static uint32_t last = 0; static uint8_t n = 0;
+          if (millis() - last > 3000) n = 0;
+          last = millis();
+          if (++n >= 3) { id(hold3).turn_on(); n = 0; }
+
+  - platform: gpio
+    id: wall4
+    name: "Wall4"
+    entity_category: diagnostic
+    pin: {sn74hc165: input_sr, number: 3, inverted: true}
+    filters: [delayed_on_off: 40ms]
+    on_state:
+      - switch.toggle: relay4
+      - lambda: |-
+          static uint32_t last = 0; static uint8_t n = 0;
+          if (millis() - last > 3000) n = 0;
+          last = millis();
+          if (++n >= 3) { id(hold4).turn_on(); n = 0; }

@@ -1,0 +1,63 @@
+# BL0940 energy metering on UART1.
+#
+# legacy_mode is set FALSE deliberately. ESPHome defaults it to true, which
+# applies hard-coded calibration constants from the reference design. Every
+# figure this product shows a customer is in rupees, derived from these
+# readings, so shipping someone else's shunt constants would put a systematic
+# error straight onto a bill projection. The references below are the datasheet
+# starting point and are exposed as substitutions for per-batch calibration
+# against a reference meter (docs/calibration.md).
+#
+# ANTI-CREEP. A BL0940 reports a couple of hundred milliwatts of noise on an
+# open channel. Left alone that accrues into kWh over a month and shows up as a
+# phantom standby load the customer cannot find. The filters below force
+# anything under 1 W or 20 mA to exactly zero.
+#
+# MODIFIED SINE. Not handled here -- it cannot be. The chip integrates assuming
+# a sinusoid and has no idea it is being lied to, so its voltage and power
+# registers stay confidently wrong on an inverter's modified sine wave. The hub
+# detects inverter mode from the DB module's mains-side sense and discards
+# these values; see sim/scenarios/inverter_modified_sine.yaml.
+
+substitutions:
+  meter_prefix: "Meter"
+  bl0940_rx_pin: GPIO20
+  bl0940_tx_pin: GPIO21
+  # Datasheet reference design. Replace per batch after calibration.
+  shunt_resistor: "1.0"
+  divider_r1: "1950.0"
+  divider_r2: "1.0"
+
+uart:
+  - id: bl0940_uart
+    rx_pin: ${bl0940_rx_pin}
+    tx_pin: ${bl0940_tx_pin}
+    baud_rate: 4800
+    stop_bits: 1
+
+sensor:
+  - platform: bl0940
+    uart_id: bl0940_uart
+    update_interval: 10s
+    legacy_mode: false
+    resistor_shunt: ${shunt_resistor}
+    resistor_one: ${divider_r1}
+    resistor_two: ${divider_r2}
+    voltage:
+      name: "${meter_prefix} Voltage"
+      accuracy_decimals: 1
+    current:
+      name: "${meter_prefix} Current"
+      accuracy_decimals: 3
+      filters:
+        - lambda: |-
+            return (x < 0.02f) ? 0.0f : x;
+    power:
+      name: "${meter_prefix} Power"
+      accuracy_decimals: 1
+      filters:
+        - lambda: |-
+            return (x < 1.0f) ? 0.0f : x;
+    energy:
+      name: "${meter_prefix} Energy"
+      accuracy_decimals: 3
