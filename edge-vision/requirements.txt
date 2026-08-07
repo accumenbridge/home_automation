@@ -1,0 +1,56 @@
+# Veyviz edge vision -- runtime dependencies for the RK3588 box.
+#
+# LICENCE RULE, ENFORCED BY tests/test_licence.py:
+#   No AGPL-licensed package may appear here or in the installed environment.
+#   Veyviz is installed on hardware at a paying customer's house. That is
+#   distribution, and AGPL-3.0 section 13 then reaches the whole combined work:
+#   shipping one AGPL wheel means open-sourcing this entire stack or buying a
+#   per-deployment enterprise licence. This is why the detector is RF-DETR
+#   (Apache-2.0) and not any Ultralytics YOLO (AGPL-3.0), including YOLOv12 and
+#   YOLO26. Every line below states its SPDX licence, and the gate reads the
+#   installed metadata rather than trusting these comments.
+#
+# The core is almost empty on purpose. Frame payloads are opaque to the
+# pipeline (see pipeline/types.py), ingest and encoding are ffmpeg *processes*
+# rather than libraries, and the event sinks use urllib. So the tracker, the
+# rule engine, the clip recorder and the whole test suite run on a stock
+# CPython with no wheels to build -- which is what makes CI able to prove the
+# pipeline's behaviour with no GPU, no weights and no network.
+
+PyYAML>=6.0                    # MIT -- site and camera configuration
+
+# --- system packages, not pip -------------------------------------------------
+# ffmpeg (>= 6.0), invoked as a separate program over a pipe, never linked.
+#   On the RK3588 build it with rkmpp for hardware decode/encode:
+#     source: -hwaccel rkmpp     clips: -c:v h264_rkmpp
+#   ffmpeg's own licence (LGPL-2.1+, or GPL-2+ with --enable-gpl) does not
+#   reach this code because it is a separate process exchanging raw frames on
+#   stdout/stdin. Keeping it a subprocess is a licensing decision as much as a
+#   robustness one.
+
+# --- optional: the real detector ---------------------------------------------
+# Not installed in CI, and not required to run the unit suite: models/rfdetr.py
+# imports lazily and raises DetectorUnavailable with instructions if these are
+# missing. Install on the box only.
+#
+# NOTE these commented lines are still audited -- pipeline/licensing.py parses
+# commented requirement lines too, because commenting out an AGPL dependency
+# does not make it acceptable, it just hides it from a reader.
+#
+# rfdetr>=1.2.0                 # Apache-2.0 -- RF-DETR, code and base weights
+# torch>=2.4.0                  # BSD-3-Clause
+# torchvision>=0.19.0           # BSD-3-Clause
+# supervision>=0.25.0           # MIT -- the Detections container rfdetr returns
+# numpy>=1.26                   # BSD-3-Clause
+# Pillow>=10.0                  # MIT-CMU
+#
+# On an RK3588 with the NPU, swap torch for the vendor runtime:
+# rknn-toolkit-lite2>=2.0       # Rockchip proprietary, redistributable binary;
+#                               #   vendor SDK, not on PyPI -- installed from
+#                               #   the .whl Rockchip ships.
+#
+# BANNED, and named here so the reason survives the next person in a hurry:
+#   ultralytics                 # AGPL-3.0 -- YOLOv5/v8/v11/v12/YOLO26
+#   ultralytics-thop            # AGPL-3.0 -- pulled in by ultralytics
+#   yolov5                      # AGPL-3.0
+# Adding any of the three fails tests/test_licence.py, by metadata and by name.

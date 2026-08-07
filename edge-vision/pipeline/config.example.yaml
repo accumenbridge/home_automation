@@ -1,0 +1,74 @@
+# Veyviz edge vision -- example site configuration.
+#
+#   PYTHONPATH=edge-vision python -m pipeline check --config edge-vision/pipeline/config.example.yaml
+#
+# Zone and line coordinates are in the pixels of the frame *this file asks the
+# source to produce* (width x height below), not the camera's native
+# resolution. Draw them on a snapshot taken at the same size. Getting this
+# wrong is the most common install mistake and `check` refuses the config
+# rather than letting a rule silently never fire.
+
+cameras:
+  - camera_id: front-gate
+    source:
+      # The camera's substream. Use the substream, not the main stream: 640x360
+      # is plenty for detection and one quarter of the RK3588's decode budget.
+      url: rtsp://veyviz:CHANGEME@192.168.1.64:554/Streaming/Channels/102
+      width: 640
+      height: 360
+      fps: 10
+      transport: tcp
+      # On the RK3588 build of ffmpeg, hardware decode:
+      # hwaccel: rkmpp
+
+    detector:
+      # "null" detects nothing and is what a site is commissioned with: prove
+      # the RTSP URL, the clip path and the hub connection first, argue about
+      # thresholds second. Switch to rfdetr-nano once the box has weights.
+      backend: "null"
+      # backend: rfdetr-nano
+      # weights: /models/rfdetr-nano.pth
+      # device: cpu
+      score_threshold: 0.5
+      # One inference every second frame: four cameras at 10 fps is 20
+      # inferences a second on one box, which is the realistic budget.
+      detect_every: 2
+
+    tracker:
+      min_hits: 3
+      max_age_s: 2.0
+
+    zones:
+      - name: driveway
+        points: [[320, 120], [640, 120], [640, 360], [320, 360]]
+        labels: [person]
+        dwell_s: 0          # entry alone is the event here
+        cooldown_s: 60
+
+      - name: doorstep
+        points: [[380, 200], [520, 200], [520, 340], [380, 340]]
+        labels: [person]
+        dwell_s: 40         # loitering, not passing
+        cooldown_s: 300
+        emit_enter: false   # only the loitering is worth telling anyone
+
+    lines:
+      - name: gate
+        points: [[300, 300], [300, 120]]
+        labels: [person, motorcycle]
+        direction: any      # "forward" / "reverse" once the site is surveyed
+        cooldown_s: 20
+
+    clips:
+      directory: /var/lib/veyviz/clips
+      pre_roll_s: 5
+      post_roll_s: 8
+      max_buffer_mb: 128
+      # encoder: h264_rkmpp   # on the RK3588
+
+sinks:
+  # The local journal is the record that survives the hub being down.
+  jsonl_path: /var/lib/veyviz/events.jsonl
+  # Metadata only. Frames never leave this box.
+  hub_url: http://hub.local:8123/api/veyviz/vision
+  # hub_token: !secret veyviz_vision_token

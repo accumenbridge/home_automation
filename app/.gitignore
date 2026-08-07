@@ -1,0 +1,9 @@
+# Jest coverage output. Regenerable; never a source file.
+coverage/
+
+# Metro / RN build output, once the screens land.
+.expo/
+android/app/build/
+ios/build/
+ios/Pods/
+*.tsbuildinfo
