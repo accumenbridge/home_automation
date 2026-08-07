@@ -1,0 +1,18 @@
+# The cloud service's dependencies. Separate from requirements-dev.txt because
+# the simulator and the hub deliberately need nothing but pytest and PyYAML --
+# `make test-sim` must stay runnable on a laptop with no database and no web
+# framework installed, and folding these in would quietly end that.
+#
+# Pinned to a floor rather than to an exact version: this is an application, and
+# the reproducible artefact is the container image, not this file.
+
+fastapi>=0.115
+uvicorn[standard]>=0.30
+sqlalchemy>=2.0
+psycopg[binary]>=3.2
+pydantic>=2.7
+
+# Test-only, and here rather than in requirements-dev.txt for the same reason:
+# TestClient is httpx, and the sweeper's tests are coroutines.
+httpx>=0.27
+pytest-asyncio>=0.23

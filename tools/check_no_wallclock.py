@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail the build if the simulator or the hub reaches for real time.
+"""Fail the build if the simulator, the hub or the cloud reaches for time wrongly.
 
 Rule 1 of the Veyviz build contract says every instant in the simulator comes
 from :class:`sim.clock.VirtualClock` and every random draw comes from a seeded
@@ -17,15 +17,52 @@ one place in the hub permitted to read the host's clock is
 :class:`veyviz_agent.clock.RealClock` -- the adapter whose entire job is to be
 that boundary.
 
+THE CLOUD IS A DIFFERENT ARGUMENT, NOT AN EXEMPTION
+---------------------------------------------------
+``cloud/`` is the one tree in this repository that legitimately *is* the real
+world's clock.  A guest pass expires at a real instant; an invoice is issued on a
+real date; a hub has been silent for a real number of seconds.  Banning
+``datetime.now()`` there would be cargo-culting the simulator's rule into a
+service where it means nothing, so the cloud gets its own profile -- narrower,
+and aimed at the three ways a real-time service actually gets time and randomness
+wrong:
+
+* **``datetime.now()`` with no argument, ``datetime.utcnow()``, ``date.today()``.**
+  All three produce a *naive* datetime.  Every timestamp column in
+  ``cloud/migrations`` is ``timestamptz``, so a naive value is either a
+  ``TypeError`` when it meets an aware one or -- much worse -- silently
+  reinterpreted in the server's local zone.  The row that decides whether a
+  Guest's window is still open is compared against one of these, and being wrong
+  by five and a half hours there is a door that opens for somebody who should
+  have been locked out.  ``datetime.now(timezone.utc)`` is correct and is
+  deliberately *not* flagged: the rule is about the missing argument, not about
+  reading the clock.
+* **``time.sleep()``.**  Every request handler here runs on a worker; a handler
+  that sleeps is a worker that is not serving anybody.  In a test it is worse
+  still -- a suite that waits for a real second is a suite whose runtime is a
+  budget rather than a measurement.
+* **Anything from :mod:`random`.**  This service mints hub credentials, WireGuard
+  keys, session tokens and tunnel secrets.  :mod:`random` is a Mersenne Twister:
+  observing a few hundred outputs recovers its state and therefore predicts every
+  later one.  ``secrets`` is the module for material an attacker must not guess,
+  and the difference between the two is not a style question.  Unlike the
+  simulator, a *seeded* generator earns no exemption here -- a reproducible token
+  is exactly the defect.
+
+Everything else about real time is left alone under ``cloud/``: ``time.time()``,
+``time.monotonic()`` and a timezone-aware ``now`` are all ordinary tools for a
+service whose job includes knowing what time it is.
+
 THE ESCAPE HATCH DOES NOT REACH THE HUB
 ---------------------------------------
-``# noqa: wallclock`` is honoured under ``sim/``, where an occasional deliberate
-exception is a judgement call worth making visible in a diff.  It is *not*
-honoured under ``hub/``.  A per-line opt-out is exactly how "no wall clock in the
-hub" becomes "no wall clock in the hub except in the seven places somebody was in
-a hurry", and each of those places is a timer that cannot be tested.  The hub's
-allowance is structural instead: see :data:`WALLCLOCK_ALLOWED`, which names one
-class in one file and nothing else.
+``# noqa: wallclock`` is honoured under ``sim/`` and ``cloud/``, where an
+occasional deliberate exception is a judgement call worth making visible in a
+diff -- the migration runner's retry backoff is the only one in the tree today.
+It is *not* honoured under ``hub/``.  A per-line opt-out is exactly how "no wall
+clock in the hub" becomes "no wall clock in the hub except in the seven places
+somebody was in a hurry", and each of those places is a timer that cannot be
+tested.  The hub's allowance is structural instead: see
+:data:`WALLCLOCK_ALLOWED`, which names one class in one file and nothing else.
 
 The check is syntactic, done with :mod:`ast` rather than with a regular
 expression, so ``time.sleep`` inside a docstring or a comment is not a hit and
@@ -68,7 +105,12 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 __all__ = [
     "Violation",
+    "Profile",
     "NOQA_MARKER",
+    "STRICT_PROFILE",
+    "CLOUD_PROFILE",
+    "PROFILES",
+    "profile_for",
     "check_source",
     "check_file",
     "check_paths",
@@ -80,8 +122,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 #: Directories scanned when no paths are given on the command line.  ``hub`` is
 #: here because a hub that read wall time would be a hub whose four-week
-#: baselines could only be tested in four weeks.
-DEFAULT_ROOTS: Tuple[str, ...] = ("sim", "hub", "tools")
+#: baselines could only be tested in four weeks; ``cloud`` is here under the
+#: narrower profile described in the module docstring.
+DEFAULT_ROOTS: Tuple[str, ...] = ("sim", "hub", "cloud", "tools")
 
 #: Directories whose findings are reported but not treated as failures.  Tooling
 #: legitimately runs in real time; neither the simulator nor the hub does.
@@ -94,7 +137,7 @@ NOQA_MARKER = "# noqa: wallclock"
 #: a per-line opt-out would turn the hub's ban into a suggestion, and every use
 #: of it would be a timer nobody can test.  The hub gets
 #: :data:`WALLCLOCK_ALLOWED` instead, which is a whitelist of one.
-NOQA_ROOTS: Tuple[str, ...] = ("sim",)
+NOQA_ROOTS: Tuple[str, ...] = ("sim", "cloud")
 
 #: ``repo-relative path -> class names inside it that may read the host clock``.
 #:
@@ -128,8 +171,97 @@ BANNED_PAIRS: Dict[Tuple[str, str], str] = {
     ("date", "today"): "reads the wall calendar; use clock.now.date()",
 }
 
+#: The cloud's much shorter list.  Only the calls that produce a *naive*
+#: datetime, plus the one that stops a worker.  ``time.time()``,
+#: ``time.monotonic()`` and ``datetime.now(tz)`` are all fine here -- see the
+#: module docstring for why this tree gets a different rule rather than an
+#: exemption.
+CLOUD_BANNED_PAIRS: Dict[Tuple[str, str], str] = {
+    ("time", "sleep"): (
+        "parks a request worker; await, or let the scheduler's interval do the "
+        "waiting"
+    ),
+    ("datetime", "utcnow"): (
+        "returns a naive datetime; every column here is timestamptz, so use "
+        "datetime.now(timezone.utc)"
+    ),
+    ("datetime", "today"): (
+        "returns a naive local datetime; use datetime.now(timezone.utc)"
+    ),
+    ("date", "today"): (
+        "reads the server's local calendar; derive the date from an aware "
+        "datetime.now(timezone.utc)"
+    ),
+}
+
+#: Why a bare ``datetime.now()`` is flagged under the cloud profile even though
+#: reading the clock is exactly what this service is supposed to do.
+NAIVE_NOW_REASON = (
+    "datetime.now() with no timezone returns a naive datetime; compared against "
+    "a timestamptz it is either a TypeError or a silent local-zone "
+    "reinterpretation, and a role assignment's expiry is one of the things it is "
+    "compared against. Pass timezone.utc"
+)
+
+#: Why :mod:`random` is refused outright in the cloud, seeded or not.
+CLOUD_RANDOM_REASON = (
+    "random is a Mersenne Twister and its output is predictable from a few "
+    "hundred samples; credentials, tunnel keys and session tokens come from "
+    "secrets"
+)
+
 #: The only member of :mod:`random` a simulation module may call directly.
 ALLOWED_RANDOM_ATTR = "Random"
+
+
+@dataclass(frozen=True)
+class Profile:
+    """The rule applied to one tree.  A tree gets a rule, never an exemption.
+
+    Attributes:
+        name: what to call this tree in a message.
+        banned_pairs: ``(owner, attribute) -> why``, matched against the last two
+            segments of the resolved dotted name.
+        flag_naive_now: flag ``datetime.now()`` when it is called with no
+            arguments.  Only useful where an *aware* ``now`` is allowed; the
+            simulator and the hub ban ``datetime.now`` outright and never reach
+            this.
+        random_rule: ``"seeded"`` accepts ``random.Random(seed)`` and refuses
+            everything else in the module; ``"forbidden"`` refuses the module
+            entirely, because a reproducible secret is the defect rather than the
+            goal.
+    """
+
+    name: str
+    banned_pairs: Dict[Tuple[str, str], str]
+    flag_naive_now: bool = False
+    random_rule: str = "seeded"
+
+
+#: Applied to ``sim/``, ``hub/``, ``tools/`` and anything outside the repository.
+#: Outside-the-repo files keep this profile so the CI self-test, which writes a
+#: violating module into a scratch directory, exercises the ordinary path.
+STRICT_PROFILE = Profile(
+    name="simulated time",
+    banned_pairs=BANNED_PAIRS,
+    flag_naive_now=False,
+    random_rule="seeded",
+)
+
+#: Applied to ``cloud/``.
+CLOUD_PROFILE = Profile(
+    name="real time, used correctly",
+    banned_pairs=CLOUD_BANNED_PAIRS,
+    flag_naive_now=True,
+    random_rule="forbidden",
+)
+
+#: ``top-level directory -> profile``.  Anything not named here is strict, which
+#: is the safe default: a new tree is held to the simulator's rule until somebody
+#: writes down an argument for why it should not be.
+PROFILES: Dict[str, Profile] = {
+    "cloud": CLOUD_PROFILE,
+}
 
 
 @dataclass(frozen=True)
@@ -207,12 +339,23 @@ def _allowed_classes(path: Path) -> Tuple[str, ...]:
     return WALLCLOCK_ALLOWED.get(relative, ())
 
 
+def profile_for(path: Path) -> Profile:
+    """Which rule this file is held to.  Strict unless a tree argues otherwise."""
+    root = _root_of(path)
+    if root is None:
+        return STRICT_PROFILE
+    return PROFILES.get(root, STRICT_PROFILE)
+
+
 class _Checker(ast.NodeVisitor):
     """Collects import aliases, then judges every call against them."""
 
-    def __init__(self, path: Path, lines: Sequence[str]) -> None:
+    def __init__(
+        self, path: Path, lines: Sequence[str], profile: Optional[Profile] = None
+    ) -> None:
         self.path = path
         self.lines = lines
+        self.profile = profile if profile is not None else profile_for(path)
         self.violations: List[Violation] = []
         #: local name -> canonical dotted path it stands for.
         self.aliases: Dict[str, str] = {}
@@ -272,12 +415,26 @@ class _Checker(ast.NodeVisitor):
 
         if len(segments) >= 2:
             pair = (segments[-2], segments[-1])
-            reason = BANNED_PAIRS.get(pair)
+            reason = self.profile.banned_pairs.get(pair)
             if reason is not None:
                 self._flag(node, expression, reason)
                 return
+            # Only reachable under a profile that permits an *aware* now: the
+            # strict profile has ("datetime", "now") in its banned pairs and has
+            # already returned above.
+            if (
+                self.profile.flag_naive_now
+                and pair == ("datetime", "now")
+                and not node.args
+                and not node.keywords
+            ):
+                self._flag(node, expression, NAIVE_NOW_REASON)
+                return
 
         if segments[0] == "random" and len(segments) >= 2:
+            if self.profile.random_rule == "forbidden":
+                self._flag(node, expression, CLOUD_RANDOM_REASON)
+                return
             attribute = segments[1]
             if attribute != ALLOWED_RANDOM_ATTR:
                 self._flag(
@@ -326,8 +483,17 @@ class _Checker(ast.NodeVisitor):
         return False
 
 
-def check_source(source: str, path: Path) -> List[Violation]:
+def check_source(
+    source: str, path: Path, profile: Optional[Profile] = None
+) -> List[Violation]:
     """Every violation in one module's source text.
+
+    Args:
+        source: the module text.
+        path: where it lives.  Decides which :class:`Profile` applies and whether
+            the escape hatch is honoured.
+        profile: override the profile ``path`` would select.  For tests of this
+            checker; production callers pass nothing.
 
     Raises:
         SyntaxError: if the source will not parse.  A file that cannot be parsed
@@ -335,7 +501,7 @@ def check_source(source: str, path: Path) -> List[Violation]:
             than as an empty result.
     """
     tree = ast.parse(source, filename=str(path))
-    checker = _Checker(path, source.splitlines())
+    checker = _Checker(path, source.splitlines(), profile)
     checker.visit(tree)
     return checker.violations
 
@@ -396,8 +562,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         prog="check_no_wallclock",
         description=(
             "Ban wall-clock reads, sleeps and unseeded randomness from the "
-            "simulator and the hub, so every scenario is reproducible and "
-            "every hub timer is testable in virtual time."
+            "simulator and the hub, so every scenario is reproducible and every "
+            "hub timer is testable in virtual time; and ban naive datetimes, "
+            "sleeps and predictable randomness from the cloud, where the clock "
+            "is real but a naive timestamp or a guessable token is not."
         ),
     )
     parser.add_argument(
@@ -424,10 +592,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if violations or errors:
         in_hub = any(_root_of(v.path) == "hub" for v in violations)
+        in_cloud = any(_root_of(v.path) == "cloud" for v in violations)
         remedy = (
             f"If an exception is genuinely correct, put {NOQA_MARKER!r} on the "
             "line and say why in a comment."
         )
+        if in_cloud and not in_hub:
+            # The cloud's rule is not "do not read the clock" and saying so would
+            # send somebody looking for an injected clock that does not exist
+            # here. It is: read it correctly, and take secrets from `secrets`.
+            remedy = (
+                "Under cloud/ the clock is real and reading it is fine -- what is "
+                "banned is reading it *naively*. Use "
+                "datetime.now(timezone.utc), not datetime.now() or "
+                "datetime.utcnow(); take credentials and tokens from `secrets`, "
+                f"never from `random`. If an exception is genuinely correct, put "
+                f"{NOQA_MARKER!r} on the line and say why in a comment."
+            )
         if in_hub:
             # Saying "add a noqa" to somebody holding a hub violation would be
             # advice that does not work, and worse, advice that sounds like the
@@ -444,13 +625,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "tested in a second instead of in four weeks. The only code "
                 f"permitted to read the host clock is: {allowed}."
             )
+        # The one-line statement of the rule differs by tree, and printing the
+        # simulator's version at somebody holding a cloud violation would send
+        # them looking for a VirtualClock that is not there.
+        if in_cloud and not in_hub:
+            principle = (
+                "The cloud reads the real clock, and must read it as an aware "
+                "UTC instant -- a naive datetime meets a timestamptz column and "
+                "is either an error or a silent five-and-a-half-hour lie. "
+                "Anything an attacker must not guess comes from `secrets`."
+            )
+        else:
+            principle = (
+                "All simulated time comes from sim.clock.VirtualClock, all hub "
+                "time from the injected Clock, and all randomness from a seeded "
+                "random.Random -- code that sleeps or reads the host clock is "
+                "neither reproducible nor testable."
+            )
         print(
             f"\ncheck_no_wallclock: {len(violations)} violation(s) and "
             f"{len(errors)} unreadable file(s) across {scanned} file(s).\n"
-            "All simulated time comes from sim.clock.VirtualClock, all hub time "
-            "from the injected Clock, and all randomness from a seeded "
-            "random.Random -- code that sleeps or reads the host clock is "
-            "neither reproducible nor testable.\n" + remedy,
+            + principle
+            + "\n"
+            + remedy,
             file=sys.stderr,
         )
         return 1

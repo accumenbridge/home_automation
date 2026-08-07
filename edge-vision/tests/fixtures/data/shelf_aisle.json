@@ -1,0 +1,97 @@
+{
+  "scene_id": "shelf_aisle",
+  "kind": "aisle",
+  "doc": "A hole appears in a shelf face at t=5 and is restocked at t=30. A shopper stands in front of it from t=8 to t=13, during which the camera cannot see the shelf at all. The persist timer must pause rather than reset, or a busy aisle never reports a gap.",
+  "camera_id": "aisle-3",
+  "site_id": "fixture-site",
+  "width": 320,
+  "height": 180,
+  "fps": 10.0,
+  "duration_s": 34.0,
+  "seed": 71,
+  "noise_pixels": 40,
+  "wall_start": 1786000000.0,
+  "geometry": {
+    "lines": {},
+    "zones": {
+      "shelf": [
+        [
+          100,
+          40
+        ],
+        [
+          220,
+          40
+        ],
+        [
+          220,
+          112
+        ],
+        [
+          100,
+          112
+        ]
+      ]
+    }
+  },
+  "objects": [
+    {
+      "id": "gap",
+      "label": "shelf_gap",
+      "enter_s": 5.0,
+      "exit_s": 30.0,
+      "from": [
+        160,
+        90
+      ],
+      "to": [
+        160,
+        90
+      ],
+      "size": [
+        30,
+        24
+      ],
+      "z": 0
+    },
+    {
+      "id": "shopper",
+      "label": "person",
+      "enter_s": 8.0,
+      "exit_s": 13.0,
+      "from": [
+        160,
+        120
+      ],
+      "to": [
+        160,
+        120
+      ],
+      "size": [
+        40,
+        60
+      ],
+      "z": 3
+    }
+  ],
+  "false_blobs": [],
+  "gaps_at_s": [],
+  "ground_truth": {
+    "shelf_gap_events": 1,
+    "shelf_restocked_events": 1,
+    "gap_first_seen_s": 5.0,
+    "occluded_from_s": 8.0,
+    "occluded_to_s": 13.0,
+    "persist_s": 10.0,
+    "vanish_grace_s": 2.0,
+    "expected_gap_event_between_s": [
+      19.5,
+      22.0
+    ],
+    "expected_restock_between_s": [
+      31.0,
+      33.5
+    ],
+    "note": "Hand-written. With a 10 s persist and five seconds of occlusion that pauses rather than resets it, the gap becomes reportable at about t=20."
+  }
+}

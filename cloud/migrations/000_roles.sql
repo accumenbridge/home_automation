@@ -49,9 +49,16 @@ BEGIN
     FOREACH role_name IN ARRAY ARRAY['veyviz_owner', 'veyviz_app', 'veyviz_admin_app']
     LOOP
         BEGIN
+            -- veyviz_owner gets NOLOGIN. It owns every table, so a session
+            -- authenticated as it could ALTER TABLE ... NO FORCE ROW LEVEL
+            -- SECURITY or DROP POLICY and dismantle the whole isolation model
+            -- from inside -- and it would need no privilege it was not already
+            -- granted to do it. Migrations reach it with SET ROLE from a
+            -- superuser connection, so it never needed to log in.
             EXECUTE format(
-                'CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS',
-                role_name);
+                'CREATE ROLE %I %s NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS',
+                role_name,
+                CASE WHEN role_name = 'veyviz_owner' THEN 'NOLOGIN' ELSE 'LOGIN' END);
         EXCEPTION
             -- Two concurrent bootstraps can both pass the existence check and
             -- both issue CREATE ROLE.  PostgreSQL reports the loser either as a
@@ -75,7 +82,15 @@ BEGIN
         -- collision even then is caught and left to the verification block at
         -- the bottom of this file, which fails the migration if the property is
         -- still false once the dust has settled.
+        -- Roles are cluster-wide and outlive any one database, so a role
+        -- created by an older revision of this file is still here with whatever
+        -- attributes it was born with. The LOGIN check matters as much as the
+        -- privilege checks: veyviz_owner shipped with LOGIN before it was
+        -- understood that an owner session can turn RLS off from the inside,
+        -- and a fix that only applied to fresh clusters would leave exactly the
+        -- installs that already have customer data on them unprotected.
         SELECT rolsuper OR rolbypassrls OR rolcreatedb OR rolcreaterole
+               OR (role_name = 'veyviz_owner' AND rolcanlogin)
           INTO needs_correction
           FROM pg_roles
          WHERE rolname = role_name;
@@ -83,8 +98,9 @@ BEGIN
         IF am_superuser AND coalesce(needs_correction, false) THEN
             BEGIN
                 EXECUTE format(
-                    'ALTER ROLE %I NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS',
-                    role_name);
+                    'ALTER ROLE %I %s NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS',
+                    role_name,
+                    CASE WHEN role_name = 'veyviz_owner' THEN 'NOLOGIN' ELSE 'LOGIN' END);
             EXCEPTION
                 WHEN internal_error OR object_in_use OR lock_not_available THEN
                     RAISE NOTICE

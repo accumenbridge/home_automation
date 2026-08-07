@@ -1,0 +1,145 @@
+# Veyviz retail rule tuning -- one file, every site on the fleet.
+#
+#   PYTHONPATH=edge-vision python -c "from pipeline.rules import TuningStore; \
+#     s = TuningStore.load('edge-vision/pipeline/rules/tuning.example.yaml'); \
+#     print(s.site_ids, 'advisory:', s.advisory_sites())"
+#
+# READ THIS BEFORE CHANGING correlation_window_s
+# ----------------------------------------------
+# It is the single parameter that decides how often this system accuses a
+# cashier who did nothing wrong.
+#
+#   Too tight  -> the till PC's clock and the vision box's clock drift apart,
+#                 an item that WAS scanned falls outside the window, and a
+#                 named person is reported for theft. That report cannot be
+#                 withdrawn; it has already been read.
+#   Too wide   -> one beep absorbs the items passing either side of it, and
+#                 sweethearting -- the fraud this product is sold to catch --
+#                 goes through untouched while the feed looks reassuringly
+#                 quiet.
+#
+# The loader refuses anything below 1.0 s or above 15.0 s and tells you why.
+# Before tightening it below 2 s, put NTP on the till PC: clock drift is a site
+# fault with a site fix, and widening or narrowing a matching window is not it.
+#
+# EVERY EDIT IS ATTRIBUTED
+# ------------------------
+# `fingerprint` is a hash of the behavioural settings only. Change a threshold
+# without re-stamping it and the file will not load, with an error naming the
+# site. Re-stamp with:
+#
+#   from pipeline.rules import TuningStore
+#   store = TuningStore.load(path)
+#   site = store.get("kochi-mg-road").stamped(
+#       updated_by="ops@veyviz.in",
+#       note="till 3 clock drift; window 3.0 -> 4.0 while NTP is fixed",
+#       updated_at="2026-08-07T11:20:00+05:30")
+#
+# That is deliberate friction. Six weeks from now, "why is the window four
+# seconds at this branch" is a question somebody has to answer to a shop owner
+# who is looking at an incident about their brother-in-law.
+
+schema_version: 2
+
+sites:
+  # ---------------------------------------------------------------- new site
+  # Two weeks old. Advisory, as every site starts: the box produces incidents
+  # into the local journal so the thresholds can be set against a real feed,
+  # and no cashier is named by anything.
+  - site_id: kochi-mg-road
+    revision: 1
+    updated_at: "2026-07-24T09:10:00+05:30"
+    updated_by: commissioning@veyviz.in
+    note: >-
+      Commissioned. Advisory until two weeks of feed have been reviewed with
+      the owner. Till 2's PC clock was 4 s slow at handover and has been put on
+      NTP; check the measured skew in the health report before going live.
+    fingerprint: ad6dc007da9c65ca
+
+    non_scan:
+      correlation_window_s: 3.0
+      basket_lead_s: 5.0
+      basket_tail_s: 15.0
+      min_confidence: 0.55
+      tolerance_items: 0          # the default; see the note in tuning.py
+      clip_pre_s: 2.0
+      clip_post_s: 3.0
+      clip_buffer_s: 90.0
+      advisory_only: true
+      attribute_to_cashier: false
+      site_median_rupees: null      # not enough baskets yet -- NOT zero
+
+    footfall:
+      inward: forward
+      bucket_s: 900.0
+
+    queue:
+      threshold: 4
+      sustain_s: 20.0
+      release_below: 3
+      service_s: null               # unmeasured: no wait estimate is claimed
+
+    shelf:
+      persist_s: 120.0
+
+    ppe:
+      required: [helmet]
+      grace_s: 10.0
+
+    after_hours:
+      utc_offset_minutes: 330
+      hours:
+        mon: [540, 1320]
+        tue: [540, 1320]
+        wed: [540, 1320]
+        thu: [540, 1320]
+        fri: [540, 1320]
+        sat: [540, 1350]
+        sun: null                   # closed all day
+      holidays: ["2026-08-15", "2026-09-04"]
+      grace_after_close_s: 1800.0
+
+    attendance:
+      max_distance: 0.42
+      min_margin: 0.06
+      repeat_lockout_s: 60.0
+
+  # ------------------------------------------------------------- tuned site
+  # Live for four months. Advisory is off, so incidents carry the cashier --
+  # and the note records who decided that and on what evidence.
+  - site_id: thrissur-round
+    revision: 6
+    updated_at: "2026-06-30T18:05:00+05:30"
+    updated_by: ops@veyviz.in
+    note: >-
+      Out of advisory after six weeks and 41 reviewed incidents (38 confirmed,
+      3 dismissed as customer's own items -- hence tolerance_items 1). Window
+      held at 3.0 s; measured till-vs-box skew has stayed inside 0.4 s since
+      NTP went on in May. Owner briefed that a confirmed incident names a
+      person and asked for that in writing.
+    fingerprint: 7fdb8454e241cb98
+
+    non_scan:
+      correlation_window_s: 3.0
+      tolerance_items: 1
+      min_confidence: 0.6
+      advisory_only: false
+      attribute_to_cashier: true
+      site_median_rupees: 84.5      # from 12 weeks of POS baskets
+
+    queue:
+      threshold: 5
+      sustain_s: 30.0
+      release_below: 3
+      service_s: 45.0               # measured on site, 2026-06-12
+
+    after_hours:
+      utc_offset_minutes: 330
+      hours:
+        mon: [600, 1290]
+        tue: [600, 1290]
+        wed: [600, 1290]
+        thu: [600, 1290]
+        fri: [600, 1290]
+        sat: [600, 1320]
+        sun: [660, 1200]

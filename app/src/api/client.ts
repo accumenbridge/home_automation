@@ -30,6 +30,14 @@ import type {
   StatusListener,
   Unsubscribe,
 } from '../connection/types';
+import {
+  asNullableNumber,
+  asNullableString,
+  asNumber,
+  asNumberRecord,
+  asRecord,
+  asString,
+} from './coerce';
 import { RestClient } from './rest';
 import type {
   Alert,
@@ -341,39 +349,6 @@ function readProvisionedDevice(
     encryptionKeySet: record['encryption_key_set'] === true,
     addedAt: asNullableString(record['added_at']),
   };
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    return {};
-  }
-  return value as Record<string, unknown>;
-}
-
-function asNumberRecord(value: unknown): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const [key, raw] of Object.entries(asRecord(value))) {
-    if (typeof raw === 'number') {
-      out[key] = raw;
-    }
-  }
-  return out;
-}
-
-function asString(value: unknown, fallback: string): string {
-  return typeof value === 'string' ? value : fallback;
-}
-
-function asNullableString(value: unknown): string | null {
-  return typeof value === 'string' ? value : null;
-}
-
-function asNumber(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
-function asNullableNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 function clamp01(value: number): number {

@@ -19,12 +19,43 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 from models.base import BaseDetector, DetectorSpec
 from pipeline.types import BBox, Detection, Frame, PixelFormat
 
-__all__ = ["ScriptedDetector", "WalkerDetector", "NullDetector", "FAKE_LABELS"]
+__all__ = [
+    "ScriptedDetector",
+    "WalkerDetector",
+    "NullDetector",
+    "FAKE_LABELS",
+    "COCO_FAKE_LABELS",
+    "RETAIL_FAKE_LABELS",
+]
 
-#: The label set the fakes share with RF-DETR's COCO subset that Veyviz cares
-#: about. Keeping them identical means a config written against the fake is
-#: valid against the real model without edits.
-FAKE_LABELS: Tuple[str, ...] = ("person", "car", "motorcycle", "bicycle", "dog", "cat")
+#: The COCO subset Veyviz acts on. Identical to `models.rfdetr.RFDETR_LABELS`'
+#: values, so a house config written against a fake is valid against the real
+#: model without edits.
+COCO_FAKE_LABELS: Tuple[str, ...] = (
+    "person",
+    "car",
+    "motorcycle",
+    "bicycle",
+    "dog",
+    "cat",
+)
+
+#: The retail labels. **No shipped detector emits any of these.** RF-DETR's
+#: COCO classes contain no "item on a belt", no "shelf gap" and no PPE, and
+#: `docs/phase-6-review.md` §0.9 says so plainly.
+#:
+#: They are in the fakes' spec anyway, and for one specific reason: without
+#: them a till camera could not be *commissioned* — `backend: null` is how an
+#: installer proves an RTSP URL, a scan line and a clip path before anybody
+#: argues about a model, and `CameraPipeline` refuses at build time any rule
+#: watching for a label the configured detector cannot emit. That refusal is
+#: correct and is deliberately left in place for the real backends: point a
+#: till camera at `rfdetr-nano` and the build fails naming `item`, which is the
+#: box telling the installer the model does not exist yet rather than running
+#: all day and reporting an honest-looking shop.
+RETAIL_FAKE_LABELS: Tuple[str, ...] = ("item", "shelf_gap", "helmet", "vest")
+
+FAKE_LABELS: Tuple[str, ...] = COCO_FAKE_LABELS + RETAIL_FAKE_LABELS
 
 
 def _spec(name: str, device: str = "fake") -> DetectorSpec:
@@ -60,6 +91,13 @@ class ScriptedDetector(BaseDetector):
         seed: int = 20260807,
         score_threshold: float = 0.0,
         labels: Optional[Sequence[str]] = None,
+        # Ignored, and accepted for the same reason `NullDetector` accepts it:
+        # `models/registry.py` passes a uniform set of keywords from the
+        # config, so a backend missing one of them cannot be named in a config
+        # file at all. `backend: scripted` used to raise a TypeError from
+        # inside `build_detector`, which is the least useful place for a
+        # commissioning mistake to surface.
+        max_detections: int = 50,
     ):
         super().__init__(
             _spec(name), score_threshold=score_threshold, labels=labels

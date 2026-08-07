@@ -4,6 +4,17 @@ PYTEST ?= $(PY) -m pytest
 ESPHOME_VENV ?= .venv-esphome
 ESPHOME_VERSION ?= 2026.6.5
 
+# The cloud talks to a real PostgreSQL and to nothing else. There is no SQLite
+# fallback anywhere in cloud/tests, deliberately: the property Phase 4 exists to
+# prove is that a cross-tenant read is refused by row-level security, and an
+# engine with no RLS would run the suite green while proving nothing. So these
+# are connection details, not a toggle -- override them, do not remove them.
+VEYVIZ_PG_HOST ?= /tmp
+VEYVIZ_PG_PORT ?= 5433
+VEYVIZ_PG_SUPERUSER ?= postgres
+VEYVIZ_PG_DATABASE ?= veyviz
+export VEYVIZ_PG_HOST VEYVIZ_PG_PORT VEYVIZ_PG_SUPERUSER
+
 .DEFAULT_GOAL := help
 
 .PHONY: help
@@ -15,6 +26,10 @@ help: ## Show available targets
 install: ## Install Python dev dependencies
 	$(PY) -m pip install -r requirements-dev.txt
 
+.PHONY: install-cloud
+install-cloud: ## Install the cloud service's runtime and test dependencies
+	$(PY) -m pip install -r cloud/requirements.txt
+
 .PHONY: sim
 sim: ## Run every simulation scenario headless (no hardware)
 	$(PY) -m sim.runner
@@ -24,7 +39,7 @@ sim-json: ## Run scenarios and emit machine-readable results
 	$(PY) -m sim.runner --json
 
 .PHONY: test
-test: test-sim test-hub ## Run all unit tests
+test: test-sim test-hub test-cloud ## Run all unit tests
 
 .PHONY: test-sim
 test-sim: ## Simulator unit tests
@@ -38,8 +53,43 @@ test-sim: ## Simulator unit tests
 test-hub: ## Hub agent unit tests, plus the four hub scenarios end to end
 	PYTHONPATH=hub $(PYTEST) hub/tests -q
 
+# --------------------------------------------------------------- Phase 4: cloud
+#
+# `pg-ready` is a preflight, not politeness. Without it a developer with no
+# cluster running gets forty connection errors and reads the last one; with it
+# they get one line telling them what to start. It fails rather than skips: a
+# suite that quietly skipped the isolation tests and printed "ok" would retire
+# the reviewer's attention while proving nothing, which is the failure mode this
+# repository's mutation check exists to prevent elsewhere.
+.PHONY: pg-ready
+pg-ready: ## Fail early, and usefully, if PostgreSQL is not reachable
+	@$(PY) -c "import psycopg, os, sys; \
+	host=os.environ.get('VEYVIZ_PG_HOST','$(VEYVIZ_PG_HOST)'); \
+	port=os.environ.get('VEYVIZ_PG_PORT','$(VEYVIZ_PG_PORT)'); \
+	user=os.environ.get('VEYVIZ_PG_SUPERUSER','$(VEYVIZ_PG_SUPERUSER)'); \
+	psycopg.connect(host=host, port=int(port), user=user, dbname='postgres', connect_timeout=5).close()" \
+	  2>/dev/null || { \
+	  echo "cloud tests need PostgreSQL at host=$(VEYVIZ_PG_HOST) port=$(VEYVIZ_PG_PORT) user=$(VEYVIZ_PG_SUPERUSER)."; \
+	  echo "  docker compose up -d postgres     # then: make cloud-db"; \
+	  echo "There is no in-memory substitute on purpose: row-level security is"; \
+	  echo "the property under test, and SQLite does not have any."; \
+	  exit 1; }
+	@echo "postgres: reachable at $(VEYVIZ_PG_HOST):$(VEYVIZ_PG_PORT)"
+
+.PHONY: test-cloud
+test-cloud: pg-ready ## Cloud unit tests, against a real PostgreSQL with real RLS
+	$(PYTEST) cloud/tests -q
+
+.PHONY: cloud-db
+cloud-db: pg-ready ## Create $(VEYVIZ_PG_DATABASE) and apply cloud/migrations
+	$(PY) -m cloud.migrations create --database $(VEYVIZ_PG_DATABASE)
+
+.PHONY: cloud-run
+cloud-run: cloud-db ## Serve the cloud locally on :8080
+	VEYVIZ_PG_DATABASE=$(VEYVIZ_PG_DATABASE) $(PY) -m cloud.app
+
 .PHONY: coverage
-coverage: coverage-sim coverage-hub ## Run tests with coverage thresholds enforced
+coverage: coverage-sim coverage-hub coverage-cloud ## Run tests with coverage thresholds enforced
 
 .PHONY: coverage-sim
 coverage-sim: ## Simulator coverage
@@ -67,6 +117,26 @@ coverage-hub: ## Hub coverage, with the contract's four modules gated individual
 	done
 	@echo "coverage: $(CONTRACT_MODULES) each at or above $(HUB_COVERAGE_FLOOR)%"
 
+# The cloud's floor is higher than the hub's, and the two named modules are the
+# ones the phase contract turns on: db.py is where the tenant context is set, and
+# an untested branch in there is an untested branch in the isolation guarantee.
+CLOUD_COVERAGE_FLOOR ?= 85
+CLOUD_CONTRACT_MODULES := db app
+
+.PHONY: coverage-cloud
+coverage-cloud: pg-ready ## Cloud coverage, with db.py and app.py gated individually
+	$(PYTEST) cloud/tests -q \
+	  --cov=cloud --cov-report=term-missing \
+	  --cov-fail-under=$(CLOUD_COVERAGE_FLOOR)
+	@for module in $(CLOUD_CONTRACT_MODULES); do \
+	  $(PY) -m coverage report --include="*/cloud/$$module.py" \
+	    --fail-under=$(CLOUD_COVERAGE_FLOOR) > /dev/null || { \
+	      echo "coverage below $(CLOUD_COVERAGE_FLOOR)% on cloud/$$module.py"; \
+	      $(PY) -m coverage report --include="*/cloud/$$module.py"; \
+	      exit 1; }; \
+	done
+	@echo "coverage: $(CLOUD_CONTRACT_MODULES) each at or above $(CLOUD_COVERAGE_FLOOR)%"
+
 .PHONY: mutation
 mutation: ## Prove the safety scenarios can actually fail
 	$(PY) tools/mutation_check.py
@@ -76,7 +146,7 @@ lint: lint-python ## Lint everything that exists at this phase
 
 .PHONY: lint-python
 lint-python: ## Byte-compile check + wall-clock ban check
-	$(PY) -m compileall -q sim hub/veyviz_agent hub/tests tools > /dev/null
+	$(PY) -m compileall -q sim hub/veyviz_agent hub/tests cloud tools > /dev/null
 	$(PY) tools/check_no_wallclock.py
 
 .PHONY: lint-firmware

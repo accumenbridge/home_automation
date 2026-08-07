@@ -1,0 +1,10 @@
+# The image serves the API. It does not run the suite -- CI does that, against a
+# PostgreSQL it stands up itself -- so the tests, their fixtures and every cache
+# stay out of the artifact that reaches production.
+tests/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+Dockerfile
+.dockerignore

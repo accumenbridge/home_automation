@@ -1,0 +1,258 @@
+{
+  "scene_id": "till_lane_stream_gap",
+  "kind": "till",
+  "doc": "Two baskets, both honest, with a camera stream gap in the middle of the second. The gap is the mechanism that turns one item into two track ids; the correlator must decline to judge that basket rather than report the double count as a non-scan.",
+  "camera_id": "till-1",
+  "site_id": "fixture-site",
+  "till_id": "till-1",
+  "width": 320,
+  "height": 180,
+  "fps": 10.0,
+  "duration_s": 30.0,
+  "seed": 41,
+  "noise_pixels": 40,
+  "wall_start": 1786000000.0,
+  "till_clock_offset_s": 0.0,
+  "geometry": {
+    "lines": {
+      "scan": [
+        [
+          160,
+          178
+        ],
+        [
+          160,
+          20
+        ]
+      ]
+    },
+    "zones": {},
+    "scan_direction": "forward"
+  },
+  "objects": [
+    {
+      "id": "cashier",
+      "label": "person",
+      "enter_s": 0.0,
+      "exit_s": 30.0,
+      "from": [
+        270,
+        170
+      ],
+      "to": [
+        270,
+        170
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 2
+    },
+    {
+      "id": "i1",
+      "label": "item",
+      "enter_s": 1.0,
+      "exit_s": 3.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b1",
+      "z": 0
+    },
+    {
+      "id": "i2",
+      "label": "item",
+      "enter_s": 2.6,
+      "exit_s": 5.2,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b1",
+      "z": 0
+    },
+    {
+      "id": "i3",
+      "label": "item",
+      "enter_s": 4.2,
+      "exit_s": 6.8,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b1",
+      "z": 0
+    },
+    {
+      "id": "i4",
+      "label": "item",
+      "enter_s": 10.0,
+      "exit_s": 12.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b2",
+      "z": 0
+    },
+    {
+      "id": "i5",
+      "label": "item",
+      "enter_s": 12.2,
+      "exit_s": 14.8,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b2",
+      "z": 0,
+      "dropout": [
+        [
+          12.6,
+          13.0
+        ]
+      ]
+    },
+    {
+      "id": "i6",
+      "label": "item",
+      "enter_s": 14.4,
+      "exit_s": 17.0,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b2",
+      "z": 0
+    }
+  ],
+  "false_blobs": [],
+  "gaps_at_s": [
+    12.8
+  ],
+  "baskets": [
+    {
+      "id": "b1",
+      "opened_s": 1.0,
+      "closed_s": 8.0,
+      "cashier_id": "c-sini",
+      "cashier_name": "Sini Joseph",
+      "lines": [
+        {
+          "sku": "OIL1",
+          "description": "Coconut oil 1L",
+          "quantity": 1,
+          "rupees": 210.0,
+          "at_s": 2.45
+        },
+        {
+          "sku": "SUGAR1",
+          "description": "Sugar 1kg",
+          "quantity": 1,
+          "rupees": 48.0,
+          "at_s": 4.05
+        },
+        {
+          "sku": "TEA250",
+          "description": "Tea 250g",
+          "quantity": 1,
+          "rupees": 145.0,
+          "at_s": 5.65
+        }
+      ],
+      "truth": {
+        "items_on_belt": 3,
+        "unscanned": 0
+      }
+    },
+    {
+      "id": "b2",
+      "opened_s": 10.0,
+      "closed_s": 18.0,
+      "cashier_id": "c-sini",
+      "cashier_name": "Sini Joseph",
+      "lines": [
+        {
+          "sku": "SOAP",
+          "description": "Bath soap",
+          "quantity": 1,
+          "rupees": 38.0,
+          "at_s": 11.45
+        },
+        {
+          "sku": "DAL1",
+          "description": "Toor dal 1kg",
+          "quantity": 1,
+          "rupees": 132.0,
+          "at_s": 13.65
+        },
+        {
+          "sku": "MILK",
+          "description": "Milk 500ml",
+          "quantity": 1,
+          "rupees": 27.0,
+          "at_s": 15.85
+        }
+      ],
+      "truth": {
+        "items_on_belt": 3,
+        "unscanned": 0
+      }
+    }
+  ],
+  "ground_truth": {
+    "non_scan_baskets": {},
+    "item_passes_total": 6,
+    "note": "Hand-written. Both baskets are honest."
+  }
+}

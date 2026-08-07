@@ -1,0 +1,149 @@
+{
+  "scene_id": "after_hours",
+  "kind": "premises",
+  "doc": "02:30 local, shop shut. Three people cross the floor: one without a helmet in the PPE bay, one with, and one standing against the bottom edge of frame where the camera cannot see whether they are wearing anything.",
+  "camera_id": "bay-1",
+  "site_id": "fixture-site",
+  "width": 320,
+  "height": 180,
+  "fps": 10.0,
+  "duration_s": 35.0,
+  "seed": 67,
+  "noise_pixels": 40,
+  "wall_start": 1786482040.0,
+  "geometry": {
+    "lines": {},
+    "zones": {
+      "floor": [
+        [
+          20,
+          60
+        ],
+        [
+          300,
+          60
+        ],
+        [
+          300,
+          179
+        ],
+        [
+          20,
+          179
+        ]
+      ],
+      "ppe_bay": [
+        [
+          160,
+          115
+        ],
+        [
+          315,
+          115
+        ],
+        [
+          315,
+          180
+        ],
+        [
+          160,
+          180
+        ]
+      ]
+    }
+  },
+  "objects": [
+    {
+      "id": "pA",
+      "label": "person",
+      "enter_s": 2.0,
+      "exit_s": 12.0,
+      "from": [
+        40,
+        150
+      ],
+      "to": [
+        290,
+        150
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 0
+    },
+    {
+      "id": "pB",
+      "label": "person",
+      "enter_s": 14.0,
+      "exit_s": 24.0,
+      "from": [
+        40,
+        150
+      ],
+      "to": [
+        290,
+        150
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 0
+    },
+    {
+      "id": "pB-helmet",
+      "label": "helmet",
+      "enter_s": 14.0,
+      "exit_s": 24.0,
+      "from": [
+        40,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        14,
+        10
+      ],
+      "z": 1
+    },
+    {
+      "id": "pC",
+      "label": "person",
+      "enter_s": 26.0,
+      "exit_s": 33.0,
+      "from": [
+        180,
+        179
+      ],
+      "to": [
+        290,
+        179
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 0
+    }
+  ],
+  "false_blobs": [],
+  "gaps_at_s": [],
+  "ground_truth": {
+    "after_hours_people": 3,
+    "after_hours_events_with_cooldown": 1,
+    "ppe_violations": 1,
+    "ppe_violation_objects": [
+      "pA"
+    ],
+    "ppe_abstentions_expected": true,
+    "expected_ppe_violation_between_s": [
+      8.0,
+      10.0
+    ],
+    "note": "Hand-written. The single after-hours event is the rule's 300 s cooldown doing its job: three intrusions inside five minutes is one thing to tell somebody, not three."
+  }
+}

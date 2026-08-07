@@ -1137,7 +1137,8 @@ def test_an_unknown_key_is_an_error_not_a_shrug() -> None:
 
 
 def test_a_camera_with_no_rules_is_refused() -> None:
-    with pytest.raises(ConfigError, match="no zones and no lines"):
+    """A camera that watches nothing. Now four ways of watching, not two."""
+    with pytest.raises(ConfigError, match="no zones, no lines, no till"):
         CameraConfig.from_dict(valid_camera_dict(zones=[]))
 
 
@@ -1187,6 +1188,46 @@ def test_build_camera_wires_a_replay_source_without_touching_a_camera(tmp_path) 
     assert pipeline.camera_id == "front-gate"
     assert pipeline.detector.spec.name == "null"
     assert pipeline.run(source).frames == 0
+
+
+def test_build_sink_journals_locally_before_it_talks_to_the_hub(tmp_path) -> None:
+    """Order is the point: the record must survive the network and the power."""
+    from pipeline.build import build_sink
+    from pipeline.config import SinkConfig
+
+    sink = build_sink(
+        SinkConfig(
+            jsonl_path=str(tmp_path / "events.jsonl"),
+            hub_url="http://hub:8123/api/veyviz/vision",
+        )
+    )
+    assert isinstance(sink, FanOutSink)
+    assert isinstance(sink.sinks[0], JsonlSink)
+    assert isinstance(sink.sinks[1], HttpSink)
+    sink.close()
+    assert os.path.exists(tmp_path / "events.jsonl")
+
+
+def test_build_recorder_honours_the_off_switch(tmp_path) -> None:
+    from pipeline.build import build_recorder
+    from pipeline.config import ClipConfig
+
+    assert build_recorder(ClipConfig(enabled=False), CAMERA) is None
+    recorder = build_recorder(
+        ClipConfig(directory=str(tmp_path), pre_roll_s=3, max_buffer_mb=8), CAMERA
+    )
+    assert recorder is not None
+    assert recorder.buffer.max_bytes == 8 * 1024 * 1024
+    # Per-camera directory, created up front: a clip that fails to write
+    # because a directory is missing fails at the worst possible moment.
+    assert os.path.isdir(tmp_path / CAMERA)
+
+
+def test_every_registered_backend_that_needs_no_weights_can_be_built() -> None:
+    for backend in ("scripted", "walker", "null"):
+        detector = build_detector(backend)
+        detector.load()
+        assert detector.detect(frame(1)) == [] or detector.spec.name == "walker"
 
 
 # ==========================================================================

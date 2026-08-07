@@ -263,6 +263,10 @@ def tenant_conn() -> Callable[..., ContextManager[Connection]]:
 # --------------------------------------------------------------- raw psycopg
 
 
+#: The role that owns every table. NOLOGIN on purpose -- see _connect below.
+OWNER_ROLE = "veyviz_owner"
+
+
 @pytest.fixture()
 def raw_sql_as(test_database: DatabaseHandle) -> Iterator[Callable[..., psycopg.Connection]]:
     """``raw_sql_as("veyviz_app")`` -> a bare psycopg connection to the test DB.
@@ -276,6 +280,19 @@ def raw_sql_as(test_database: DatabaseHandle) -> Iterator[Callable[..., psycopg.
     opened: List[psycopg.Connection] = []
 
     def _connect(role: str = APP_ROLE, *, autocommit: bool = False) -> psycopg.Connection:
+        if role == OWNER_ROLE:
+            # veyviz_owner is NOLOGIN by design: a session authenticated as the
+            # role that owns every table could ALTER TABLE ... NO FORCE ROW
+            # LEVEL SECURITY or DROP POLICY and take the isolation model apart
+            # from the inside, needing no privilege it was not already granted.
+            # Reaching it the way migrations do -- SET ROLE from a superuser
+            # connection -- tests the same property (FORCE RLS binds the owner)
+            # without the schema having to keep a login it should not have.
+            connection = psycopg.connect(test_database.platform_dsn)
+            connection.autocommit = autocommit
+            connection.execute(f'SET ROLE "{OWNER_ROLE}"')
+            opened.append(connection)
+            return connection
         connection = psycopg.connect(test_database.dsn_for(role))
         connection.autocommit = autocommit
         opened.append(connection)

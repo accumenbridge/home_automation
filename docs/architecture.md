@@ -209,11 +209,25 @@ the diff forever.
 ## 3. Reading the enforcement yourself
 
 ```bash
-make lint     # byte-compile sim/, hub/ and tools/, then the wall-clock AST check (rule 1)
-make test     # unit suites: rules 2, 3 and 5 have direct tests under sim/tests/ and hub/tests/
+make lint     # byte-compile sim/, hub/, cloud/ and tools/, then the wall-clock AST check (rule 1)
+make test     # unit suites: rules 2, 3 and 5 have direct tests under sim/, hub/ and cloud/ tests
 make sim      # every scenario, in virtual time (all five rules, in a house)
 ```
 
+`make lint` applies rule 1 with two different profiles, because the rule has two different
+reasons behind it. Under `sim/` and `hub/` every instant comes from an injected clock, so
+that a fifty-six-day scenario runs in a second and a four-week baseline is testable at all.
+Under `cloud/` the clock is genuinely real — a guest pass expires at a real instant — so
+what is banned there is reading it *naively* (`datetime.now()` with no timezone against a
+`timestamptz` column) and drawing anything an attacker must not guess from `random` rather
+than `secrets`. `tools/check_no_wallclock.py` says which is which and why.
+
+`make test` includes the cloud suite, which needs a real PostgreSQL and has no in-memory
+fallback: the property it exists to prove is that a cross-tenant read is refused by
+row-level security, and an engine without RLS would run it green while proving nothing.
+`make pg-ready` says what to start.
+
 The scenarios are the specification. `sim/scenarios/*.yaml` is where a rule stops being
 prose and becomes something that can fail. `docs/simulation.md` explains how to write
-one; `docs/phase-1-review.md` says which ones pass today and which are waiting on a hub.
+one; `docs/phase-1-review.md` says which ones pass today and which are waiting on a hub,
+and `docs/phase-4-review.md` sets out the cloud's isolation model and what it defers.

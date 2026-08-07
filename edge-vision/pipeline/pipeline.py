@@ -34,7 +34,41 @@ from pipeline.source import FrameSource
 from pipeline.tracker import IoUTracker
 from pipeline.types import Detection, Frame, TrackUpdate
 
-__all__ = ["CameraPipeline", "PipelineStats"]
+__all__ = ["CameraPipeline", "PipelineObserver", "PipelineStats"]
+
+
+class PipelineObserver:
+    """Something downstream of the rules that has to see every frame.
+
+    The non-scan correlator is the reason this exists. It is deliberately *not*
+    a `Rule`: a rule turns tracks into events on one camera, and a correlator
+    joins one till's passes against that till's POS export, which is a
+    different clock, a different source and a different lifetime. But it does
+    need two things from the frame loop, and getting either of them wrong
+    produces a confident false accusation:
+
+    * **the stream gaps**, because a re-acquired track after a gap can cross
+      the scan line a second time and be counted as a second item;
+    * **the passes the scan line produced this frame**, in order, so a basket
+      is judged against the items that actually crossed during it.
+
+    Both hooks default to nothing, so an observer that only cares about one of
+    them says so by overriding one method.
+    """
+
+    def on_frame(
+        self, camera_id: str, frame: Frame, wall_ts: float
+    ) -> Sequence[Event]:
+        """After the rules have run on this frame.
+
+        Anything returned is emitted through the pipeline's sink in the same
+        batch as the rules' own events, so an incident decided on this frame is
+        journalled before the next frame is read.
+        """
+        return ()
+
+    def on_stream_gap(self, camera_id: str, frame: Frame, wall_ts: float) -> None:
+        """Before anything else on the first frame after a gap."""
 
 
 class PipelineStats:
@@ -73,12 +107,20 @@ class CameraPipeline:
         clock: Optional[Clock] = None,
         detect_every: int = 1,
         emit_object_seen: bool = False,
+        observers: Sequence[PipelineObserver] = (),
     ):
         if detect_every < 1:
             raise ValueError("detect_every must be at least 1")
         self.camera_id = camera_id
         self.detector = detector
         self.engine = RuleEngine(rules)
+        self.observers: List[PipelineObserver] = list(observers)
+        #: The till lane, when `pipeline.build.build_camera` attached one. It is
+        #: also in `observers`; this is the named handle the POS feed needs in
+        #: order to push baskets in, and `None` on a camera that watches no till.
+        #: Typed loosely because `pipeline.till` imports this module, not the
+        #: other way round -- the frame loop must not depend on the retail rules.
+        self.till: Optional[PipelineObserver] = None
         self.sink = sink if sink is not None else MemorySink()
         self.recorder = recorder
         self.tracker = tracker or IoUTracker()
@@ -147,6 +189,15 @@ class CameraPipeline:
             for track in dropped:
                 for rule in self.engine.rules:
                     rule.forget(track.track_id)
+            # Dropping the tracks is not the whole of what a gap means. A rule
+            # that counts things -- the till's scan line -- has to know that
+            # the next few passes may be the second half of one item's track,
+            # and everything downstream of the rules has to know too. Missing
+            # this is not a missed event, it is an invented one.
+            for rule in self.engine.rules:
+                rule.note_gap(frame.ts)
+            for observer in self.observers:
+                observer.on_stream_gap(self.camera_id, frame, wall)
             events.append(
                 Event(
                     kind=EventKind.PIPELINE_STATUS,
@@ -187,6 +238,11 @@ class CameraPipeline:
                         },
                     )
                 )
+
+        # Observers run before the sink so that a correlator which turns this
+        # frame's passes into an incident can emit it in the same batch.
+        for observer in self.observers:
+            events.extend(observer.on_frame(self.camera_id, frame, wall))
 
         for event in events:
             self.sink.emit(event)

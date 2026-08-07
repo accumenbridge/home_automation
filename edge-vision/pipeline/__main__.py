@@ -17,7 +17,7 @@ import sys
 import threading
 from typing import List, Optional, Sequence
 
-from pipeline.build import build_site
+from pipeline.build import build_site, load_tuning
 from pipeline.config import ConfigError, load_site
 from pipeline.licensing import installed_licences
 
@@ -36,6 +36,29 @@ def _cmd_check(args: argparse.Namespace) -> int:
             f"@{camera.source.fps} detector={camera.detector.backend} "
             f"zones=[{zones}] lines=[{lines}]"
         )
+        # An installer who cannot see the till and retail sections echoed back
+        # cannot tell a typo'd key from a section that was read and applied.
+        if camera.till is not None:
+            print(
+                f"    till {camera.till.till_id}: scan line "
+                f"{camera.till.points[0]} -> {camera.till.points[1]} "
+                f"direction={camera.till.direction} labels={camera.till.labels}"
+            )
+        for section, shape in camera.retail.shapes():
+            print(f"    retail {section}: {shape.name} ({len(shape.points)} points)")
+
+    print(f"site: {site.site_id}")
+    try:
+        tuning = load_tuning(site)
+    except Exception as exc:  # noqa: BLE001 - the reason is the whole message
+        print(f"tuning invalid: {exc}", file=sys.stderr)
+        return 2
+    source = site.tuning_path or "built-in defaults"
+    state = "advisory" if tuning.non_scan.advisory_only else "LIVE, names cashiers"
+    print(
+        f"tuning: {source} (revision {tuning.revision}, "
+        f"fingerprint {tuning.fingerprint}) -- {state}"
+    )
     print(f"{len(site.cameras)} camera(s) OK")
     return 0
 

@@ -352,6 +352,68 @@ def test_every_tenant_scoped_table_is_protected(
     assert tenants_row == [(True, True)]
 
 
+def test_every_policy_actually_restricts_by_tenant(
+    raw_app_sql: Callable[..., List[tuple]]
+) -> None:
+    """A policy that exists is not the same as a policy that isolates.
+
+    The coverage walk above proves every tenant-scoped table *has* a policy. It
+    would pass just as happily on ``USING (true)``, which is a policy that
+    permits everything -- so on its own it checks that somebody remembered to
+    type the word POLICY, not that the data is separated. That is the shape of
+    green test that retires an auditor's attention while protecting nothing.
+
+    This one reads each policy's actual expression and requires it to reference
+    the tenant setting. A policy that forgot its tenant predicate, or that was
+    loosened to ``true`` during a debugging session and never put back, fails
+    here.
+    """
+    rows = raw_app_sql(
+        """
+        SELECT c.relname, p.polname,
+               pg_get_expr(p.polqual, p.polrelid),
+               pg_get_expr(p.polwithcheck, p.polrelid)
+        FROM pg_policy p
+        JOIN pg_class c ON c.oid = p.polrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public'
+        ORDER BY c.relname, p.polname
+        """
+    )
+    assert rows, "no policies at all -- the schema did not migrate"
+
+    # The one deliberate exception, stated by name so adding a second public
+    # table is a decision somebody makes here rather than a default they inherit.
+    # Branding is served unauthenticated at the login screen: an integrator's
+    # name and logo are on their own app's splash and are not a secret.
+    public_by_design = {("tenant_branding", "branding_is_public")}
+
+    offenders = []
+    for table, policy, qual, with_check in rows:
+        if (table, policy) in public_by_design:
+            continue
+        expressions = " ".join(e for e in (qual, with_check) if e)
+        # Either spelling counts: the raw GUC, or veyviz_current_tenant(), which
+        # reads that same GUC and returns NULL when it is unset -- and a NULL
+        # comparison denies, so an unset context is a closed door rather than an
+        # open one. Naming the function here rather than only the GUC keeps this
+        # test honest about what the schema actually does; requiring the literal
+        # string would have failed a codebase that was doing the right thing in a
+        # better way, which is how a test teaches people to work around it.
+        if not any(
+            marker in expressions
+            for marker in ("veyviz.tenant_id", "veyviz_current_tenant")
+        ):
+            offenders.append(
+                f"{table}.{policy} does not isolate by tenant: "
+                f"{expressions or 'no expression'}"
+            )
+
+    assert not offenders, (
+        "policies that exist but do not isolate by tenant:\n  " + "\n  ".join(offenders)
+    )
+
+
 def test_tenant_context_does_not_leak_across_pooled_connections(
     tenants: "TwoTenants",
 ) -> None:

@@ -244,7 +244,13 @@ def apply_migrations(
             if attempt == attempts:
                 raise MigrationError(f"migrations kept losing a race: {exc}") from exc
             _LOG.warning("migration race (%s); retrying", type(exc).__name__)
-            time.sleep(0.2 * attempt)
+            # The one sanctioned sleep in cloud/. tools/check_no_wallclock.py
+            # bans it here because a request handler that sleeps is a worker
+            # nobody is being served by -- but this is not a request handler. It
+            # is a deploy-time CLI whose only alternative to waiting is to spin
+            # on a lock another process is holding, and the thing being waited
+            # for (a concurrent bootstrap finishing) has no event to await.
+            time.sleep(0.2 * attempt)  # noqa: wallclock
     raise AssertionError("unreachable")  # pragma: no cover
 
 

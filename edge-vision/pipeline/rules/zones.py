@@ -84,6 +84,21 @@ class Rule:
     def forget(self, track_id: int) -> None:
         """Drop per-track state for a track that has ended."""
 
+    def note_gap(self, ts: float) -> None:
+        """Told by the pipeline that this camera's stream jumped.
+
+        A no-op for the rules in this module -- a zone or a line loses its
+        per-track state through `forget()` when the tracker drops the tracks,
+        and that is the whole of what a gap means to them.
+
+        It is not a no-op for `ScanLineRule`, which must *taint* the passes
+        that follow: after a gap a returning subject gets a new track id, so
+        one item can cross the scan line twice and the correlator would report
+        an item nobody took. The hook lives on the base class rather than being
+        special-cased in the pipeline so that a rule added later inherits the
+        notification instead of quietly never receiving it.
+        """
+
 
 class ZoneRule(Rule):
     """Watches a polygon for entry, dwell and exit.

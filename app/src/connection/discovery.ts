@@ -38,6 +38,7 @@
  * same probe, and nothing else in this file changes.
  */
 
+import { asNumber, asString } from '../api/coerce';
 import type { Clock } from './clock';
 import { requestJson } from './http';
 import { API_ROOT } from './protocol';
@@ -170,14 +171,11 @@ function readHealth(body: Record<string, unknown>): HealthReport | null {
   if (body['ok'] !== true) {
     return null;
   }
-  const site = typeof body['site'] === 'string' ? (body['site'] as string) : '';
-  const status = typeof body['status'] === 'string' ? (body['status'] as string) : 'ok';
   return {
-    site,
-    status,
-    devicesTotal: typeof body['devices_total'] === 'number' ? (body['devices_total'] as number) : 0,
-    devicesConnected:
-      typeof body['devices_connected'] === 'number' ? (body['devices_connected'] as number) : 0,
+    site: asString(body['site'], ''),
+    status: asString(body['status'], 'ok'),
+    devicesTotal: asNumber(body['devices_total'], 0),
+    devicesConnected: asNumber(body['devices_connected'], 0),
     provisioned: body['provisioned'] === true,
   };
 }

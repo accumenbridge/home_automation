@@ -1,0 +1,406 @@
+{
+  "scene_id": "till_lane_clock_skew",
+  "kind": "till",
+  "doc": "The same shape as till_lane_nonscan, except the till PC's clock reads 4.0 s ahead of the vision box's -- further apart than the 3 s correlation window. Exactly one basket contains a real unscanned item. Without skew correction every basket in this scene is reported, and three of those reports name an innocent cashier.",
+  "camera_id": "till-1",
+  "site_id": "fixture-site",
+  "till_id": "till-1",
+  "width": 320,
+  "height": 180,
+  "fps": 10.0,
+  "duration_s": 38.0,
+  "seed": 31,
+  "noise_pixels": 40,
+  "wall_start": 1786000000.0,
+  "till_clock_offset_s": 4.0,
+  "geometry": {
+    "lines": {
+      "scan": [
+        [
+          160,
+          178
+        ],
+        [
+          160,
+          20
+        ]
+      ]
+    },
+    "zones": {},
+    "scan_direction": "forward"
+  },
+  "objects": [
+    {
+      "id": "cashier",
+      "label": "person",
+      "enter_s": 0.0,
+      "exit_s": 38.0,
+      "from": [
+        270,
+        170
+      ],
+      "to": [
+        270,
+        170
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 2
+    },
+    {
+      "id": "i1",
+      "label": "item",
+      "enter_s": 1.0,
+      "exit_s": 3.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b1",
+      "z": 0
+    },
+    {
+      "id": "i2",
+      "label": "item",
+      "enter_s": 2.6,
+      "exit_s": 5.2,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b1",
+      "z": 0
+    },
+    {
+      "id": "i3",
+      "label": "item",
+      "enter_s": 4.2,
+      "exit_s": 6.8,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b1",
+      "z": 0
+    },
+    {
+      "id": "i4",
+      "label": "item",
+      "enter_s": 10.0,
+      "exit_s": 12.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b2",
+      "z": 0
+    },
+    {
+      "id": "i5",
+      "label": "item",
+      "enter_s": 11.6,
+      "exit_s": 14.2,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b2",
+      "z": 0
+    },
+    {
+      "id": "i6",
+      "label": "item",
+      "enter_s": 19.0,
+      "exit_s": 21.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b3",
+      "z": 0
+    },
+    {
+      "id": "i7",
+      "label": "item",
+      "enter_s": 20.6,
+      "exit_s": 23.2,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b3",
+      "z": 0
+    },
+    {
+      "id": "i8",
+      "label": "item",
+      "enter_s": 22.2,
+      "exit_s": 24.8,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b3",
+      "z": 0
+    },
+    {
+      "id": "i9",
+      "label": "item",
+      "enter_s": 28.0,
+      "exit_s": 30.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b4",
+      "z": 0
+    },
+    {
+      "id": "i10",
+      "label": "item",
+      "enter_s": 29.6,
+      "exit_s": 32.2,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b4",
+      "z": 0
+    },
+    {
+      "id": "i11",
+      "label": "item",
+      "enter_s": 31.2,
+      "exit_s": 33.8,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b4",
+      "z": 0
+    }
+  ],
+  "false_blobs": [],
+  "gaps_at_s": [],
+  "baskets": [
+    {
+      "id": "b1",
+      "opened_s": 1.0,
+      "closed_s": 8.0,
+      "cashier_id": "c-sini",
+      "cashier_name": "Sini Joseph",
+      "lines": [
+        {
+          "sku": "OIL1",
+          "description": "Coconut oil 1L",
+          "quantity": 1,
+          "rupees": 210.0,
+          "at_s": 2.45
+        },
+        {
+          "sku": "SUGAR1",
+          "description": "Sugar 1kg",
+          "quantity": 1,
+          "rupees": 48.0,
+          "at_s": 4.05
+        },
+        {
+          "sku": "TEA250",
+          "description": "Tea 250g",
+          "quantity": 1,
+          "rupees": 145.0,
+          "at_s": 5.65
+        }
+      ],
+      "truth": {
+        "items_on_belt": 3,
+        "unscanned": 0
+      }
+    },
+    {
+      "id": "b2",
+      "opened_s": 10.0,
+      "closed_s": 17.0,
+      "cashier_id": "c-sini",
+      "cashier_name": "Sini Joseph",
+      "lines": [
+        {
+          "sku": "SOAP",
+          "description": "Bath soap",
+          "quantity": 1,
+          "rupees": 38.0,
+          "at_s": 11.45
+        },
+        {
+          "sku": "DAL1",
+          "description": "Toor dal 1kg",
+          "quantity": 1,
+          "rupees": 132.0,
+          "at_s": 13.05
+        }
+      ],
+      "truth": {
+        "items_on_belt": 2,
+        "unscanned": 0
+      }
+    },
+    {
+      "id": "b3",
+      "opened_s": 19.0,
+      "closed_s": 26.0,
+      "cashier_id": "c-sini",
+      "cashier_name": "Sini Joseph",
+      "lines": [
+        {
+          "sku": "MILK",
+          "description": "Milk 500ml",
+          "quantity": 1,
+          "rupees": 27.0,
+          "at_s": 20.45
+        },
+        {
+          "sku": "BREAD",
+          "description": "Bread",
+          "quantity": 1,
+          "rupees": 42.0,
+          "at_s": 22.05
+        }
+      ],
+      "truth": {
+        "items_on_belt": 3,
+        "unscanned": 1
+      }
+    },
+    {
+      "id": "b4",
+      "opened_s": 28.0,
+      "closed_s": 35.0,
+      "cashier_id": "c-sini",
+      "cashier_name": "Sini Joseph",
+      "lines": [
+        {
+          "sku": "OIL1",
+          "description": "Coconut oil 1L",
+          "quantity": 1,
+          "rupees": 210.0,
+          "at_s": 29.45
+        },
+        {
+          "sku": "SUGAR1",
+          "description": "Sugar 1kg",
+          "quantity": 1,
+          "rupees": 48.0,
+          "at_s": 31.05
+        },
+        {
+          "sku": "TEA250",
+          "description": "Tea 250g",
+          "quantity": 1,
+          "rupees": 145.0,
+          "at_s": 32.65
+        }
+      ],
+      "truth": {
+        "items_on_belt": 3,
+        "unscanned": 0
+      }
+    }
+  ],
+  "ground_truth": {
+    "non_scan_baskets": {
+      "b3": 1
+    },
+    "item_passes_total": 11,
+    "note": "Hand-written. The clock offset is a property of the site, not of anybody's honesty: b1, b2 and b4 are clean baskets."
+  }
+}

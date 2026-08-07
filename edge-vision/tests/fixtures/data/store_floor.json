@@ -1,0 +1,259 @@
+{
+  "scene_id": "store_floor",
+  "kind": "floor",
+  "doc": "A shop door and a till queue. Five people in, two out, and a queue that builds to three and then clears.",
+  "camera_id": "floor-1",
+  "site_id": "fixture-site",
+  "width": 320,
+  "height": 180,
+  "fps": 10.0,
+  "duration_s": 38.0,
+  "seed": 53,
+  "noise_pixels": 40,
+  "wall_start": 1786000000.0,
+  "geometry": {
+    "lines": {
+      "door": [
+        [
+          80,
+          179
+        ],
+        [
+          80,
+          20
+        ]
+      ]
+    },
+    "zones": {
+      "queue": [
+        [
+          205,
+          115
+        ],
+        [
+          315,
+          115
+        ],
+        [
+          315,
+          179
+        ],
+        [
+          205,
+          179
+        ]
+      ]
+    }
+  },
+  "objects": [
+    {
+      "id": "w1",
+      "label": "person",
+      "enter_s": 1.0,
+      "exit_s": 3.5,
+      "from": [
+        40,
+        140
+      ],
+      "to": [
+        190,
+        140
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 0
+    },
+    {
+      "id": "w2",
+      "label": "person",
+      "enter_s": 5.0,
+      "exit_s": 7.5,
+      "from": [
+        40,
+        140
+      ],
+      "to": [
+        190,
+        140
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 0
+    },
+    {
+      "id": "o1",
+      "label": "person",
+      "enter_s": 9.0,
+      "exit_s": 11.5,
+      "from": [
+        190,
+        140
+      ],
+      "to": [
+        40,
+        140
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 0
+    },
+    {
+      "id": "w3",
+      "label": "person",
+      "enter_s": 13.0,
+      "exit_s": 15.5,
+      "from": [
+        40,
+        140
+      ],
+      "to": [
+        190,
+        140
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 0
+    },
+    {
+      "id": "w4",
+      "label": "person",
+      "enter_s": 17.0,
+      "exit_s": 19.5,
+      "from": [
+        40,
+        140
+      ],
+      "to": [
+        190,
+        140
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 0
+    },
+    {
+      "id": "o2",
+      "label": "person",
+      "enter_s": 21.0,
+      "exit_s": 23.5,
+      "from": [
+        190,
+        140
+      ],
+      "to": [
+        40,
+        140
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 0
+    },
+    {
+      "id": "w5",
+      "label": "person",
+      "enter_s": 25.0,
+      "exit_s": 27.5,
+      "from": [
+        40,
+        140
+      ],
+      "to": [
+        190,
+        140
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 0
+    },
+    {
+      "id": "q1",
+      "label": "person",
+      "enter_s": 2.0,
+      "exit_s": 30.0,
+      "from": [
+        220,
+        170
+      ],
+      "to": [
+        220,
+        170
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 1
+    },
+    {
+      "id": "q2",
+      "label": "person",
+      "enter_s": 5.0,
+      "exit_s": 30.0,
+      "from": [
+        252,
+        170
+      ],
+      "to": [
+        252,
+        170
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 1
+    },
+    {
+      "id": "q3",
+      "label": "person",
+      "enter_s": 8.0,
+      "exit_s": 26.0,
+      "from": [
+        284,
+        170
+      ],
+      "to": [
+        284,
+        170
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 1
+    }
+  ],
+  "false_blobs": [],
+  "gaps_at_s": [],
+  "ground_truth": {
+    "footfall_in": 5,
+    "footfall_out": 2,
+    "final_occupancy": 3,
+    "queue_max_length": 3,
+    "queue_long_events": 1,
+    "queue_cleared_events": 1,
+    "expected_queue_long_between_s": [
+      12.5,
+      14.5
+    ],
+    "expected_queue_cleared_between_s": [
+      34.0,
+      36.5
+    ],
+    "note": "Hand-written from the stimulus: w1..w5 walk left to right through the door line, o1 and o2 walk right to left. q1..q3 stand inside the queue polygon."
+  }
+}

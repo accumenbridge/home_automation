@@ -1,19 +1,27 @@
 # Veyviz local stack.
 #
-# Phase 1 has exactly one thing worth running: the device simulator. It needs no
-# hardware, no broker, no database and no network beyond pip, which is the whole
-# point -- the scenarios are the specification, and a specification you cannot
-# run on a laptop on a train is a document, not a test.
+# `docker compose up` now brings up the Phase 4 cloud and its database. The
+# simulator is still here and still needs nothing -- no hardware, no broker, no
+# database, no network beyond pip -- because the scenarios are the specification
+# and a specification you cannot run on a laptop on a train is a document, not a
+# test. That is why `sim` carries `profiles: [checks]`: `up` starts the service
+# you want running, and the checks are something you *run*, once, on demand.
 #
-# The services for Phases 3-6 are written out below, commented, with the
-# volumes, ports and depends_on edges they will need. They are commented rather
-# than absent so that adding the hub is uncommenting a block and writing its
-# Dockerfile, not redesigning the topology under time pressure. Every commented
-# block names the phase that turns it on.
-#
+#   docker compose up                        # postgres, migrations, the cloud API
 #   docker compose run --rm sim              # lint, unit suite, scenarios, mutation check
-#   docker compose run --rm sim make test    # unit suite
+#   docker compose run --rm sim make test    # unit suite (including cloud, against postgres)
 #   docker compose run --rm sim bash         # poke around
+#   docker compose run --rm cloud-migrate    # re-apply migrations by hand
+#
+# WHY MIGRATIONS ARE THEIR OWN SERVICE
+# ------------------------------------
+# `cloud-migrate` runs to completion and the API waits for it
+# (`service_completed_successfully`). It would have been one line shorter to set
+# VEYVIZ_MIGRATE_ON_START=1 on the API instead, and that line would have taught
+# the wrong thing: with more than one replica, migrate-on-boot is every replica
+# racing through the same DDL. The runner survives that race -- it holds an
+# advisory lock -- but "survives" is not "is designed to". Schema changes are a
+# deploy step. The topology here says so.
 #
 # The firmware checks are deliberately not in here; see the note on the sim
 # service's command.
@@ -28,6 +36,10 @@ services:
     # sync with requirements-dev.txt for no gain.
     image: python:3.11-slim
     working_dir: /app
+    # Not started by `docker compose up`. This service runs the checks and exits;
+    # a stack whose `up` blocks on a five-minute test run is a stack nobody uses
+    # to bring the cloud up, which is what `up` is now for.
+    profiles: ["checks"]
     volumes:
       - .:/app
       # Keeping pip's cache in a named volume makes a re-run take seconds
@@ -39,6 +51,15 @@ services:
       # Phase 3 sets this to 1 in CI, which promotes every hub-dependent
       # scenario from PENDING to a hard failure.
       VEYVIZ_REQUIRE_ALL: "${VEYVIZ_REQUIRE_ALL:-0}"
+      # `make test` now includes the cloud suite, and the cloud suite talks to a
+      # real PostgreSQL because row-level security is the property under test and
+      # no in-memory engine has any. These point it at the `postgres` service.
+      VEYVIZ_PG_HOST: postgres
+      VEYVIZ_PG_PORT: "5432"
+      VEYVIZ_PG_SUPERUSER: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
     # The simulator half of `make check`, spelled out rather than `make check`
     # itself. Phase 2 added `lint-firmware` and `entity-diff` to that target and
     # both shell out to `.venv-esphome/bin/esphome`, whose shebang is an
@@ -51,8 +72,95 @@ services:
     #   make firmware-toolchain && make lint-firmware entity-diff
     command: >
       bash -lc "apt-get update -qq && apt-get install -y -qq --no-install-recommends make
-      && pip install --quiet -r requirements-dev.txt
+      && pip install --quiet -r requirements-dev.txt -r cloud/requirements.txt
       && make lint test sim mutation"
+
+  # ----------------------------------------------------- Phase 4: the database
+  # One cluster, one database, three roles. The roles and every row-level
+  # security policy are created by cloud/migrations/000_roles.sql and
+  # 001_tenancy.sql -- not here -- so that the isolation story lives in one place
+  # a reviewer can read end to end, and so that a production cluster and this one
+  # are built by the same files.
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      # Trust auth on an isolated compose network, matching the development
+      # cluster the test suite expects. A deployment sets a password and TLS;
+      # there is no password here because there is no secret in source, and a
+      # placeholder one would be a secret in source that everybody copies.
+      POSTGRES_HOST_AUTH_METHOD: trust
+      POSTGRES_DB: veyviz
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      # Exposed so `make test-cloud` on the host can reach it:
+      #   VEYVIZ_PG_HOST=localhost VEYVIZ_PG_PORT=5433 make test-cloud
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # ------------------------------------------- Phase 4: migrations, as a step
+  # Runs to completion, then the API starts. See the note at the top of this file
+  # for why this is a service and not a flag on the API.
+  cloud-migrate:
+    build: ./cloud
+    environment:
+      VEYVIZ_PG_HOST: postgres
+      VEYVIZ_PG_PORT: "5432"
+      VEYVIZ_PG_SUPERUSER: postgres
+      VEYVIZ_PG_DATABASE: veyviz
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # `create` rather than `upgrade`: it makes the database if it is absent and
+    # then applies every unapplied file, so a first `up` and a tenth do the same
+    # thing. The runner records a checksum per file, so an edited migration is a
+    # loud failure here rather than two deployments with different schemas.
+    command: ["python3", "-m", "cloud.migrations", "create", "--database", "veyviz"]
+    restart: "no"
+
+  # ----------------------------------------------------- Phase 4: the cloud
+  # Identity, alerts, history, fleet, billing and the tunnel registry.
+  # Deliberately downstream of the hub: nothing here is on the path of a light
+  # switch, and there is no inbound path to a house.
+  cloud:
+    build: ./cloud
+    environment:
+      VEYVIZ_PG_HOST: postgres
+      VEYVIZ_PG_PORT: "5432"
+      VEYVIZ_PG_DATABASE: veyviz
+      VEYVIZ_PG_SUPERUSER: postgres
+      # Every request connects as veyviz_app, which is the role every RLS policy
+      # names. Spelled out rather than derived, because the derivation is what a
+      # reader would have to go and check, and the consequence of getting it
+      # wrong is a service with no isolation that works perfectly.
+      VEYVIZ_DATABASE_URL: postgresql+psycopg://veyviz_app@postgres:5432/veyviz
+      VEYVIZ_ADMIN_DATABASE_URL: postgresql+psycopg://veyviz_admin_app@postgres:5432/veyviz
+      VEYVIZ_PLATFORM_DATABASE_URL: postgresql+psycopg://postgres@postgres:5432/veyviz
+      # A local stack signs with a per-process key unless you give it one, and
+      # says so in the log. Tokens then die with the container, which is
+      # inconvenient and safe. Set it in a .env file (gitignored) to keep a
+      # session across a restart. Never commit a value here.
+      VEYVIZ_SESSION_SECRET: "${VEYVIZ_SESSION_SECRET:-}"
+      # One replica, so the sweeper runs here. With more than one, this goes to
+      # "0" on the web replicas and one worker keeps it on -- see
+      # docs/phase-4-review.md.
+      VEYVIZ_SCHEDULER: "1"
+      VEYVIZ_SWEEP_INTERVAL_S: "60"
+      VEYVIZ_LOG_LEVEL: "${VEYVIZ_LOG_LEVEL:-INFO}"
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      cloud-migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
   # ------------------------------------------------------- Phase 3: the hub
   # The on-premises brain. Talks the ESPHome native API to the nodes on the LAN,
@@ -66,7 +174,10 @@ services:
   #     - ./hub:/app
   #     - hub-data:/var/lib/veyviz          # local event store, survives restarts
   #   environment:
-  #     VEYVIZ_DB_URL: postgresql://veyviz:veyviz@postgres:5432/veyviz
+  #     # The hub's own local store, not the cloud's database. It must never be
+  #     # pointed at `postgres` below: a hub that needed the cloud's database to
+  #     # switch a light would be rule 1 broken in one line of YAML.
+  #     VEYVIZ_DB_URL: sqlite:////var/lib/veyviz/hub.db
   #     VEYVIZ_CLOUD_URL: http://cloud:8080
   #     # Point the hub at the simulator instead of real nodes. The hub must not
   #     # be able to tell the difference; if it can, the simulator is wrong.
@@ -74,43 +185,6 @@ services:
   #   ports:
   #     - "6052:6052"                        # ESPHome dashboard
   #     - "8123:8123"                        # hub API / local UI
-  #   depends_on:
-  #     postgres:
-  #       condition: service_healthy
-  #   restart: unless-stopped
-
-  # ----------------------------------------------------- Phase 4: the cloud
-  # Remote access, fleet telemetry and the notification fan-out. Deliberately
-  # downstream of the hub: nothing here may be on the path of a light switch.
-  #
-  # cloud:
-  #   build: ./cloud
-  #   working_dir: /app
-  #   volumes:
-  #     - ./cloud:/app
-  #   environment:
-  #     DATABASE_URL: postgresql://veyviz:veyviz@postgres:5432/veyviz
-  #   ports:
-  #     - "8080:8080"
-  #   depends_on:
-  #     postgres:
-  #       condition: service_healthy
-  #   restart: unless-stopped
-
-  # -------------------------------------------------- Phase 4: the database
-  # postgres:
-  #   image: postgres:16-alpine
-  #   environment:
-  #     POSTGRES_USER: veyviz
-  #     POSTGRES_PASSWORD: veyviz
-  #     POSTGRES_DB: veyviz
-  #   volumes:
-  #     - postgres-data:/var/lib/postgresql/data
-  #   healthcheck:
-  #     test: ["CMD-SHELL", "pg_isready -U veyviz"]
-  #     interval: 5s
-  #     timeout: 3s
-  #     retries: 10
   #   restart: unless-stopped
 
   # ------------------------------------------------ Phase 6: edge vision
@@ -136,6 +210,8 @@ services:
 
 volumes:
   pip-cache:
+  # Named, so `docker compose down` keeps the tenants you provisioned and
+  # `docker compose down -v` is the deliberate way to start over.
+  postgres-data:
   # hub-data:
-  # postgres-data:
   # vision-models:

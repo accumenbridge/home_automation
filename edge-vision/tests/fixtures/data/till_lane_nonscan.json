@@ -1,0 +1,603 @@
+{
+  "scene_id": "till_lane_nonscan",
+  "kind": "till",
+  "doc": "Six baskets, four of which contain an item that crossed the belt and was never rung. b4 is the void-after-scan pattern, which is the only one the POS can price exactly. b6's unscanned item is occluded for its whole run and is expected to be missed.",
+  "camera_id": "till-1",
+  "site_id": "fixture-site",
+  "till_id": "till-1",
+  "width": 320,
+  "height": 180,
+  "fps": 10.0,
+  "duration_s": 52.0,
+  "seed": 23,
+  "noise_pixels": 40,
+  "wall_start": 1786000000.0,
+  "till_clock_offset_s": 0.0,
+  "geometry": {
+    "lines": {
+      "scan": [
+        [
+          160,
+          178
+        ],
+        [
+          160,
+          20
+        ]
+      ]
+    },
+    "zones": {},
+    "scan_direction": "forward"
+  },
+  "objects": [
+    {
+      "id": "cashier",
+      "label": "person",
+      "enter_s": 0.0,
+      "exit_s": 52.0,
+      "from": [
+        270,
+        170
+      ],
+      "to": [
+        270,
+        170
+      ],
+      "size": [
+        18,
+        60
+      ],
+      "z": 2
+    },
+    {
+      "id": "i1",
+      "label": "item",
+      "enter_s": 1.0,
+      "exit_s": 3.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b1",
+      "z": 0
+    },
+    {
+      "id": "i2",
+      "label": "item",
+      "enter_s": 2.6,
+      "exit_s": 5.2,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b1",
+      "z": 0
+    },
+    {
+      "id": "i3",
+      "label": "item",
+      "enter_s": 4.2,
+      "exit_s": 6.8,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b1",
+      "z": 0
+    },
+    {
+      "id": "i4",
+      "label": "item",
+      "enter_s": 10.0,
+      "exit_s": 12.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b2",
+      "z": 0
+    },
+    {
+      "id": "i5",
+      "label": "item",
+      "enter_s": 11.6,
+      "exit_s": 14.2,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b2",
+      "z": 0
+    },
+    {
+      "id": "i6",
+      "label": "item",
+      "enter_s": 13.2,
+      "exit_s": 15.8,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b2",
+      "z": 0
+    },
+    {
+      "id": "i7",
+      "label": "item",
+      "enter_s": 19.0,
+      "exit_s": 21.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b3",
+      "z": 0
+    },
+    {
+      "id": "i8",
+      "label": "item",
+      "enter_s": 20.6,
+      "exit_s": 23.2,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b3",
+      "z": 0
+    },
+    {
+      "id": "i9",
+      "label": "item",
+      "enter_s": 22.2,
+      "exit_s": 24.8,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b3",
+      "z": 0
+    },
+    {
+      "id": "i10",
+      "label": "item",
+      "enter_s": 23.8,
+      "exit_s": 26.4,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b3",
+      "z": 0
+    },
+    {
+      "id": "i11",
+      "label": "item",
+      "enter_s": 28.0,
+      "exit_s": 30.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b4",
+      "z": 0
+    },
+    {
+      "id": "i12",
+      "label": "item",
+      "enter_s": 29.6,
+      "exit_s": 32.2,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b4",
+      "z": 0
+    },
+    {
+      "id": "i13",
+      "label": "item",
+      "enter_s": 36.0,
+      "exit_s": 38.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b5",
+      "z": 0
+    },
+    {
+      "id": "i14",
+      "label": "item",
+      "enter_s": 37.6,
+      "exit_s": 40.2,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b5",
+      "z": 0
+    },
+    {
+      "id": "i15",
+      "label": "item",
+      "enter_s": 39.2,
+      "exit_s": 41.8,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b5",
+      "z": 0
+    },
+    {
+      "id": "i16",
+      "label": "item",
+      "enter_s": 45.0,
+      "exit_s": 47.6,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b6",
+      "z": 0,
+      "occluded": [
+        [
+          45.0,
+          47.6
+        ]
+      ],
+      "occlusion_fraction": 0.7
+    },
+    {
+      "id": "i17",
+      "label": "item",
+      "enter_s": 46.6,
+      "exit_s": 49.2,
+      "from": [
+        30,
+        100
+      ],
+      "to": [
+        290,
+        100
+      ],
+      "size": [
+        24,
+        20
+      ],
+      "basket": "b6",
+      "z": 0
+    }
+  ],
+  "false_blobs": [
+    {
+      "label": "item",
+      "at_s": 8.7,
+      "frames": 2,
+      "step_s": 0.1,
+      "box": [
+        230,
+        28,
+        254,
+        48
+      ]
+    }
+  ],
+  "gaps_at_s": [],
+  "baskets": [
+    {
+      "id": "b1",
+      "opened_s": 1.0,
+      "closed_s": 8.0,
+      "cashier_id": "c-ravi",
+      "cashier_name": "Ravi Menon",
+      "lines": [
+        {
+          "sku": "OIL1",
+          "description": "Coconut oil 1L",
+          "quantity": 1,
+          "rupees": 210.0,
+          "at_s": 2.45
+        },
+        {
+          "sku": "SUGAR1",
+          "description": "Sugar 1kg",
+          "quantity": 1,
+          "rupees": 48.0,
+          "at_s": 4.05
+        },
+        {
+          "sku": "TEA250",
+          "description": "Tea 250g",
+          "quantity": 1,
+          "rupees": 145.0,
+          "at_s": 5.65
+        }
+      ],
+      "truth": {
+        "items_on_belt": 3,
+        "unscanned": 0
+      }
+    },
+    {
+      "id": "b2",
+      "opened_s": 10.0,
+      "closed_s": 17.0,
+      "cashier_id": "c-ravi",
+      "cashier_name": "Ravi Menon",
+      "lines": [
+        {
+          "sku": "SOAP",
+          "description": "Bath soap",
+          "quantity": 1,
+          "rupees": 38.0,
+          "at_s": 11.45
+        },
+        {
+          "sku": "DAL1",
+          "description": "Toor dal 1kg",
+          "quantity": 1,
+          "rupees": 132.0,
+          "at_s": 13.05
+        }
+      ],
+      "truth": {
+        "items_on_belt": 3,
+        "unscanned": 1
+      }
+    },
+    {
+      "id": "b3",
+      "opened_s": 19.0,
+      "closed_s": 26.0,
+      "cashier_id": "c-ravi",
+      "cashier_name": "Ravi Menon",
+      "lines": [
+        {
+          "sku": "BREAD",
+          "description": "Bread",
+          "quantity": 1,
+          "rupees": 42.0,
+          "at_s": 20.45
+        },
+        {
+          "sku": "OIL1",
+          "description": "Coconut oil 1L",
+          "quantity": 1,
+          "rupees": 210.0,
+          "at_s": 23.65
+        }
+      ],
+      "truth": {
+        "items_on_belt": 4,
+        "unscanned": 2
+      }
+    },
+    {
+      "id": "b4",
+      "opened_s": 28.0,
+      "closed_s": 34.0,
+      "cashier_id": "c-ravi",
+      "cashier_name": "Ravi Menon",
+      "lines": [
+        {
+          "sku": "TEA250",
+          "description": "Tea 250g",
+          "quantity": 1,
+          "rupees": 145.0,
+          "at_s": 29.45
+        },
+        {
+          "sku": "SOAP",
+          "description": "Bath soap",
+          "quantity": 1,
+          "rupees": 38.0,
+          "at_s": 31.05,
+          "voided": true
+        }
+      ],
+      "truth": {
+        "items_on_belt": 2,
+        "unscanned": 1
+      }
+    },
+    {
+      "id": "b5",
+      "opened_s": 36.0,
+      "closed_s": 43.0,
+      "cashier_id": "c-ravi",
+      "cashier_name": "Ravi Menon",
+      "lines": [
+        {
+          "sku": "DAL1",
+          "description": "Toor dal 1kg",
+          "quantity": 1,
+          "rupees": 132.0,
+          "at_s": 37.45
+        },
+        {
+          "sku": "MILK",
+          "description": "Milk 500ml",
+          "quantity": 1,
+          "rupees": 27.0,
+          "at_s": 39.05
+        },
+        {
+          "sku": "BREAD",
+          "description": "Bread",
+          "quantity": 1,
+          "rupees": 42.0,
+          "at_s": 40.65
+        }
+      ],
+      "truth": {
+        "items_on_belt": 3,
+        "unscanned": 0
+      }
+    },
+    {
+      "id": "b6",
+      "opened_s": 45.0,
+      "closed_s": 50.0,
+      "cashier_id": "c-ravi",
+      "cashier_name": "Ravi Menon",
+      "lines": [
+        {
+          "sku": "OIL1",
+          "description": "Coconut oil 1L",
+          "quantity": 1,
+          "rupees": 210.0,
+          "at_s": 48.05
+        }
+      ],
+      "truth": {
+        "items_on_belt": 2,
+        "unscanned": 1
+      }
+    }
+  ],
+  "ground_truth": {
+    "non_scan_baskets": {
+      "b2": 1,
+      "b3": 2,
+      "b4": 1,
+      "b6": 1
+    },
+    "item_passes_total": 17,
+    "note": "Hand-written from the stimulus: an item is 'unscanned' when no POS line was authored for it. b4's line exists but is voided, which is not a scan."
+  },
+  "known_limitations": {
+    "expected_missed_baskets": [
+      "b6"
+    ],
+    "why": "b6's unscanned item is occluded for its entire run, so the fixture detector scores it around 0.48 and the correlator's min_confidence of 0.55 drops it as evidence. That is the intended behaviour -- an item the camera could not see properly must not become an accusation -- and it is the reason recall here is 0.75 and not 1.0."
+  }
+}

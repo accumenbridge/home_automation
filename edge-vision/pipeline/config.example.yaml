@@ -66,6 +66,82 @@ cameras:
       max_buffer_mb: 128
       # encoder: h264_rkmpp   # on the RK3588
 
+  # ------------------------------------------------------------------ retail
+  # A shop camera. Everything below is optional; a camera with none of it is
+  # the house camera above.
+  - camera_id: till-1-cam
+    source:
+      url: rtsp://veyviz:CHANGEME@192.168.1.71:554/Streaming/Channels/102
+      width: 640
+      height: 360
+      fps: 10
+
+    detector:
+      # Commission on "null": prove the RTSP URL, the scan line and the clip
+      # path first. The retail labels below (item, shelf_gap, helmet, vest) are
+      # NOT COCO classes and rfdetr-* cannot emit any of them -- pointing this
+      # camera at rfdetr-nano fails at build time naming the label, which is
+      # the box saying the retail model does not exist yet. See
+      # docs/phase-6-review.md §0.9.
+      backend: "null"
+      detect_every: 1
+
+    # The till lane. `till_id` is the till's own id, not the camera's: a camera
+    # may cover two lanes, and correlating one lane's items against the
+    # neighbour's baskets accuses whoever is standing at the other till.
+    till:
+      till_id: till-1
+      # The scan line, bottom to top, so "forward" is the direction items
+      # travel down the belt.
+      points: [[320, 356], [320, 40]]
+      labels: [item]
+      direction: forward     # never "any": an item pulled back is not a second item
+      lockout_s: 0.8         # one track wobbling on the line is one item
+      gap_taint_s: 3.0       # how long a stream gap keeps tainting passes
+
+    # Geometry only. Every threshold -- the correlation window, the queue
+    # length, the opening hours -- lives in the tuning file named under
+    # `tuning_path` below, which is versioned, fingerprinted, and refused at
+    # load if its behaviour changed without being re-stamped.
+    retail:
+      footfall:
+        name: entrance
+        points: [[40, 356], [40, 40]]
+      queue:
+        name: till_queue
+        points: [[360, 120], [620, 120], [620, 340], [360, 340]]
+      # shelf:
+      #   name: aisle3
+      #   points: [[0, 40], [200, 40], [200, 200], [0, 200]]
+      #   labels: [shelf_gap]
+      #   occluder_labels: [person]
+      # ppe:
+      #   name: prep_area
+      #   points: [[0, 200], [200, 200], [200, 356], [0, 356]]
+      # after_hours:
+      #   name: shop_floor
+      #   points: [[0, 0], [640, 0], [640, 360], [0, 360]]
+      # attendance:
+      #   name: staff_door
+      #   points: [[600, 356], [600, 40]]
+
+    clips:
+      directory: /var/lib/veyviz/clips
+      # A non-scan is decided when the basket closes, which is up to a minute
+      # after the item crossed. The retrospective buffer has to still hold that
+      # footage; `NonScanTuning.validate()` refuses a tuning where it would not.
+      max_buffer_mb: 192
+
+# The shop this box is in. Stamped onto every incident, so a report can be
+# traced to a site rather than to a camera nobody can place.
+site_id: kollam-branch
+
+# Per-site thresholds. Left out here, which is deliberate: without it the box
+# runs on the shipped defaults, and those put the site in advisory mode and
+# attribute nothing to any named person -- the correct state for a site whose
+# feed nobody has reviewed yet. `check` prints which of the two is in force.
+# tuning_path: /etc/veyviz/tuning.yaml
+
 sinks:
   # The local journal is the record that survives the hub being down.
   jsonl_path: /var/lib/veyviz/events.jsonl

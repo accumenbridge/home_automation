@@ -13,6 +13,12 @@
  *    so that a hub-side rename breaks a compile rather than a tile.
  */
 
+import * as fs from 'fs';
+import * as path from 'path';
+
+import * as coerce from '../src/api/coerce';
+import * as shellParse from '../src/screens/shell/parse';
+import * as businessApi from '../src/business/api';
 import {
   ControlPathViolationError,
   ControlUnavailableError,
@@ -669,5 +675,105 @@ describe('errors', () => {
     expect(message).toMatch(/nothing is queued/);
     expect(en['error.offline']).toMatch(/Nothing was sent/);
     rig.client.stop();
+  });
+});
+
+// =====================================================================
+// One coercion layer, not three
+// =====================================================================
+
+describe('wire coercion', () => {
+  /**
+   * `src/api/client.ts`, `src/screens/shell/parse.ts` and
+   * `src/business/api.ts` each carried a private copy of these functions.
+   * Three copies of a total function look harmless, and this set was not:
+   * `asNullableString` returned `null` for `""` in two of them and `""` in the
+   * third, so the same byte on the wire rendered as "Unknown" on one screen
+   * and as a blank label on another. A duplicated coercion layer does not
+   * break, it disagrees, and nothing fails until a customer reads it.
+   */
+  const HELPERS = [
+    'asRecord',
+    'asArray',
+    'asString',
+    'asNullableString',
+    'asNumber',
+    'asNullableNumber',
+    'asBoolean',
+    'asTriState',
+    'asNumberRecord',
+    'asEpochMs',
+  ];
+
+  test('nothing outside src/api/coerce.ts declares one of them', () => {
+    const roots = ['src/api', 'src/screens', 'src/business', 'src/installer', 'src/components'];
+    const offenders: string[] = [];
+    const declaration = new RegExp(
+      `^\\s*(?:export\\s+)?(?:function|const)\\s+(${HELPERS.join('|')})\\b`,
+    );
+    const walk = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walk(full));
+        else if (/\.tsx?$/.test(entry.name)) out.push(full);
+      }
+      return out;
+    };
+    const home = path.join(__dirname, '..', 'src', 'api', 'coerce.ts');
+    for (const root of roots) {
+      for (const file of walk(path.join(__dirname, '..', root))) {
+        if (path.resolve(file) === path.resolve(home)) continue;
+        const lines = fs.readFileSync(file, 'utf8').split('\n');
+        lines.forEach((line, index) => {
+          const found = declaration.exec(line);
+          if (found) offenders.push(`${file}:${index + 1}: ${found[1]}`);
+        });
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
+  test('the three readers hold the same functions, not equivalent ones', () => {
+    // Identity, not behaviour: two functions that behave the same today are
+    // two functions that can stop behaving the same in one commit.
+    expect(shellParse.asNullableString).toBe(coerce.asNullableString);
+    expect(shellParse.asNumber).toBe(coerce.asNumber);
+    expect(businessApi.asEpochMs).toBe(coerce.asEpochMs);
+  });
+
+  test('an empty string is absence everywhere, and it did not used to be', () => {
+    expect(coerce.asNullableString('')).toBeNull();
+    expect(coerce.asNullableString('  ')).toBe('  ');
+    expect(coerce.asNullableString(0)).toBeNull();
+    expect(coerce.asNullableString(null)).toBeNull();
+  });
+
+  test('a missing number is null and never zero', () => {
+    expect(coerce.asNullableNumber(undefined)).toBeNull();
+    expect(coerce.asNullableNumber(Number.NaN)).toBeNull();
+    expect(coerce.asNullableNumber(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(coerce.asNullableNumber(0)).toBe(0);
+    expect(coerce.asNumber('7', 3)).toBe(3);
+  });
+
+  test('a non-finite entry never reaches a number map', () => {
+    expect(coerce.asNumberRecord({ a: 1, b: 'x', c: Number.NaN })).toEqual({ a: 1 });
+  });
+
+  test('seconds and milliseconds are told apart, in both directions', () => {
+    // The vision box sends unix seconds; the hub sends ISO 8601. A seconds
+    // value read as milliseconds puts an incident in January 1970.
+    const iso = '2026-08-07T12:00:00.000Z';
+    const ms = Date.parse(iso);
+    expect(coerce.asEpochMs(iso)).toBe(ms);
+    expect(coerce.asEpochMs(ms)).toBe(ms);
+    expect(coerce.asEpochMs(ms / 1000)).toBe(ms);
+    expect(coerce.asEpochMs('not a date')).toBe(0);
+  });
+
+  test('an unrecognised enum value takes the cautious member', () => {
+    expect(coerce.asOneOf('confirmed', ['new', 'confirmed'] as const, 'new')).toBe('confirmed');
+    expect(coerce.asOneOf('sideways', ['new', 'confirmed'] as const, 'new')).toBe('new');
   });
 });
