@@ -521,6 +521,48 @@ def test_the_api_can_be_the_notify_pusher(house: House) -> None:
     ]
 
 
+def test_the_app_can_read_state_and_take_a_snapshot(house: House) -> None:
+    session = house.session()
+    house.light.publish(True)
+
+    hello = json.loads(house.api.message(session, json.dumps({"op": "hello"})) or "{}")
+    assert hello == {"ok": True, "op": "hello", "site": "kochi"}
+
+    pong = json.loads(house.api.message(session, json.dumps({"op": "ping"})) or "{}")
+    assert pong == {"ok": True, "op": "pong"}
+
+    one = json.loads(
+        house.api.message(session, json.dumps({"op": "state", "key": "sw_bed1.relay1"}))
+        or "{}"
+    )
+    assert one == {
+        "ok": True,
+        "op": "state",
+        "key": "sw_bed1.relay1",
+        "value": True,
+        "available": True,
+    }
+
+    snapshot = json.loads(house.api.message(session, json.dumps({"op": "snapshot"})) or "{}")
+    assert snapshot["states"]["sw_bed1.relay1"] == {"value": True, "available": True}
+    assert set(snapshot["states"]) == set(house.agent.entities)
+
+
+def test_an_oversized_body_is_refused_unread(house: House) -> None:
+    """A provisioning payload is a few hundred bytes. This is a bug or an attack."""
+    server = LocalServer(house.api, host="127.0.0.1", port=0).start()
+    try:
+        connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+        connection.putrequest("POST", f"{API_ROOT}/command")
+        connection.putheader("Content-Type", "application/json")
+        connection.putheader("Content-Length", str(80 * 1024 * 1024))
+        connection.endheaders()
+        assert connection.getresponse().status == 413
+        connection.close()
+    finally:
+        server.stop()
+
+
 def test_unknown_ops_are_answered_not_dropped(house: House) -> None:
     reply = house.api.message(house.session(), json.dumps({"id": 2, "op": "wat"}))
     assert reply is not None
@@ -782,14 +824,20 @@ class _WsClient:
     def send(self, payload: Dict[str, Any]) -> None:
         self.sock.sendall(_mask(json.dumps(payload).encode("utf-8")))
 
-    def receive(self) -> Dict[str, Any]:
+    def send_raw(self, payload: bytes, opcode: int) -> None:
+        self.sock.sendall(_mask(payload, opcode))
+
+    def receive_frame(self) -> Any:
         while True:
             frame, self.buffer = decode_frame(self.buffer, expect_mask=False)
             if frame is not None:
-                return json.loads(frame.text)
+                return frame
             chunk = self.sock.recv(4096)
             assert chunk, "server closed while we were waiting"
             self.buffer += chunk
+
+    def receive(self) -> Dict[str, Any]:
+        return json.loads(self.receive_frame().text)
 
     def close(self) -> None:
         self.sock.close()
@@ -847,6 +895,64 @@ def test_a_malformed_request_does_not_take_the_server_down(house: House) -> None
         connection.request("GET", f"{API_ROOT}/health")
         assert connection.getresponse().status == 200
         connection.close()
+    finally:
+        server.stop()
+
+
+def test_the_transport_speaks_the_whole_protocol() -> None:
+    """PUT, DELETE, both token headers, and the WebSocket control frames.
+
+    The router is exercised without a socket everywhere else, so this is the one
+    place the thin transport's own branches are checked against a real client:
+    a browser or a phone that sends a ping and gets nothing back closes the
+    connection, and an app that reconnects every thirty seconds is an app that
+    misses state pushes.
+    """
+    house = House(token=TOKEN)
+    server = LocalServer(house.api, host="127.0.0.1", port=0).start()
+    try:
+        def call(method: str, path: str, body: Any = None, **headers: str) -> Any:
+            connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=5)
+            payload = json.dumps(body).encode("utf-8") if body is not None else None
+            head = {"Content-Type": "application/json", **headers}
+            connection.request(method, f"{API_ROOT}{path}", body=payload, headers=head)
+            response = connection.getresponse()
+            out = (response.status, json.loads(response.read() or b"{}"))
+            connection.close()
+            return out
+
+        bearer = {"Authorization": f"Bearer {TOKEN}"}
+        status, body = call("PUT", "/provision/site", {"name": "Kochi"}, **bearer)
+        assert status == 200 and body["site"]["name"] == "Kochi"
+
+        # The alternative header, for clients that cannot set Authorization.
+        status, body = call(
+            "POST",
+            "/provision/devices",
+            {"name": "sw_bed1", "host": "192.168.1.51"},
+            **{"X-Veyviz-Token": TOKEN},
+        )
+        assert status == 200
+
+        status, body = call("DELETE", "/provision/devices/sw_bed1", **bearer)
+        assert status == 200 and body["removed"] == "sw_bed1"
+
+        assert call("GET", "/health")[0] == 401
+
+        client = _WsClient("127.0.0.1", server.port)
+        try:
+            client.send_raw(b"keepalive", 0x9)  # ping
+            pong = client.receive_frame()
+            assert pong.opcode == 0xA and pong.payload == b"keepalive"
+
+            client.send_raw(b"", 0x2)  # a binary frame is ignored, not fatal
+            client.send({"id": 9, "op": "ping"})
+            assert client.receive()["op"] == "pong"
+
+            client.send_raw(b"", 0x8)  # close
+            assert client.receive_frame().opcode == 0x8
+        finally:
+            client.close()
     finally:
         server.stop()
 

@@ -1,0 +1,50 @@
+# One theme, high contrast, because the dashboard is read on a phone in a
+# bright room and at 2 a.m. in a dark one, and neither reader wants to hunt for
+# a number.
+#
+# The colour that matters is the estimated one. Anything the hub could not
+# measure -- a rupee figure derived through an assumed 230 V during an inverter
+# outage, a projection that has not earned its confidence -- is rendered in
+# `veyviz-estimated` and never in the same ink as a measured figure. Rule 5:
+# silence beats a wrong number, and where silence is not an option, a visible
+# label is.
+Veyviz:
+  primary-color: "#1f6f5c"
+  accent-color: "#c8892b"
+  dark-primary-color: "#14503f"
+  light-primary-color: "#7fbfae"
+
+  primary-text-color: "#12211d"
+  secondary-text-color: "#4a5c57"
+  text-primary-color: "#ffffff"
+
+  primary-background-color: "#f6f8f7"
+  secondary-background-color: "#eceff0"
+  card-background-color: "#ffffff"
+  divider-color: "#d7dedb"
+
+  # State colours. Amber is "on", not red: a relay that is closed is a normal
+  # house, and colouring it like a fault teaches people to ignore red.
+  state-icon-color: "#4a5c57"
+  state-icon-active-color: "#c8892b"
+  state-binary_sensor-active-color: "#c8892b"
+
+  # Reserved for a figure the hub has labelled ESTIMATED, and used nowhere else.
+  veyviz-estimated: "#8a6d3b"
+  # A safety alert. The only thing on the page allowed to be this colour.
+  veyviz-safety: "#b3261e"
+
+  Veyviz dark:
+    primary-color: "#7fbfae"
+    accent-color: "#e0a95a"
+    primary-text-color: "#e8efec"
+    secondary-text-color: "#a8b8b3"
+    primary-background-color: "#101715"
+    secondary-background-color: "#16211e"
+    card-background-color: "#16211e"
+    divider-color: "#26332f"
+    state-icon-color: "#a8b8b3"
+    state-icon-active-color: "#e0a95a"
+    state-binary_sensor-active-color: "#e0a95a"
+    veyviz-estimated: "#d0a866"
+    veyviz-safety: "#f2b8b5"

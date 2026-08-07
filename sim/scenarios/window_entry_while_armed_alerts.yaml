@@ -45,7 +45,19 @@ description: >-
 house: guardian-hub_visitors
 start: "2025-06-14 21:00"
 tick: 1
-seed: 0
+# Seed 2, and the reason is the same one mmwave_neighbour_bleed_through picks it
+# for. Where a body lands inside a room is drawn from this seed, and bed2 has no
+# node of its own: the only sensor with any claim on it is the bed1 radar
+# reaching 180 cm past the partition (600 cm of gate, 420 cm of bed1). At seed 0
+# the stranger settled 203 cm into bed2, which that radar measures as 623 cm --
+# outside its reach -- so the node reported no target at all, the hub had no
+# observation of bed2 whatsoever, and the entry_room assertion below was not
+# merely failing but unreachable: no correct hub could have named a room nothing
+# in the house had seen. At seed 2 he settles 79 cm past the partition and reads
+# 499 cm, which is the geometry this scenario is written about. Nothing here is
+# relaxed to accommodate the seed -- the assertions are unchanged, and the seed
+# is what makes them assertions about the hub rather than about a dice roll.
+seed: 2
 requires: [hub]
 
 timeline:

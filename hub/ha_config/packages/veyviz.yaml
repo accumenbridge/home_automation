@@ -1,0 +1,35 @@
+# The Veyviz agent, as Home Assistant sees it.
+#
+# `hub/veyviz_agent/` is a plain Python package with no Home Assistant imports
+# in it -- deliberately, because every one of its modules is tested against the
+# simulator and a dependency on HA would drag an event loop and a config-entry
+# lifecycle into a unit test about slab arithmetic. The thin custom component
+# that HA loads does three things and nothing else:
+#
+#   * builds the agent with `veyviz_agent.site.build_agent(survey)`;
+#   * hands it a `RealClock` and one ESPHome native-API client per adopted node;
+#   * calls `attach()` on start and `detach()` on stop.
+#
+# Killing HA therefore stops the hub and leaves the devices running, which is
+# the supported state the whole product rests on: the wall switch is a GPIO edge
+# to a relay on the same chip, and `hub_offline_wall_switch_still_works` proves
+# it with no controller attached at all.
+
+veyviz:
+  # The install survey. The same document the simulator builds the house from:
+  # rooms and their depths, what is wired to which relay channel, where the
+  # presence nodes are and how far each is configured to reach, the AC
+  # nameplate, the inverter's battery size. Static commissioning data -- a
+  # person with a tape measure wrote it -- and never a live reading.
+  survey: /config/survey.yaml
+
+  # Where the agent's own store lives. Not HA's recorder database: the store
+  # holds the energy series, the appliance baselines, the event log and the
+  # alert history, with fourteen-day raw retention and hourly rollups beyond,
+  # and it is what makes a four-week baseline survive a reboot.
+  store: /var/lib/veyviz/veyviz.db
+
+  api_token: !secret veyviz_api_token
+  cloud_url: !secret veyviz_cloud_url
+  cloud_token: !secret veyviz_cloud_token
+  rupee_threshold: !secret veyviz_rupee_threshold

@@ -50,6 +50,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from enum import Enum
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from veyviz_agent.series import number as _finite
 from veyviz_agent.types import Alert, AlertTier, Confidence
 
 __all__ = [
@@ -1650,23 +1651,3 @@ def _parse_fixed_charges(
         table.sort(key=lambda item: item[0])
         out[phase] = tuple(table)
     return out
-
-
-def _finite(value: Any) -> Optional[float]:
-    """A float, or None for anything that is not a usable number.
-
-    ``UNAVAILABLE`` from the API is not a number and never compares as one; it
-    lands here as an unusable reading, which is the whole point of the
-    sentinel.
-    """
-    if isinstance(value, bool) or value is None:
-        return None
-    if not isinstance(value, (int, float, Decimal)):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):  # pragma: no cover - defensive
-        return None
-    if math.isnan(number) or math.isinf(number):
-        return None
-    return number

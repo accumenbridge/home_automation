@@ -72,10 +72,18 @@ twenty gets re-run rather than read.
 - `sim/devices/metering.py` — the BL0940's ADC noise uses
   `random.Random(_stable_seed(...))`, so two nodes have different noise and the same
   node has the same noise on every run.
-- **`tools/check_no_wallclock.py`** — an AST pass over `sim/` and `tools/` that fails
-  the build on any of the above, with a `file:line`. Run by `make lint`, and gated in
-  CI. Deliberate exceptions carry `# noqa: wallclock` on the line, so an exception is
-  visible in the diff rather than buried in a config file.
+- **`tools/check_no_wallclock.py`** — an AST pass over `sim/`, `hub/` and `tools/` that
+  fails the build on any of the above, with a `file:line`. Run by `make lint`, and gated
+  in CI. Under `sim/`, deliberate exceptions carry `# noqa: wallclock` on the line, so an
+  exception is visible in the diff rather than buried in a config file.
+- **The hub's allowance is narrower and the marker does not reach it.** Everything in
+  `hub/` schedules on `agent.clock` / `agent.every()`, because a four-week appliance
+  baseline that read wall time could only be tested in four weeks. The one class
+  permitted to read the host clock is `veyviz_agent.clock.RealClock`, the adapter whose
+  entire job is to be that boundary; `# noqa: wallclock` is *not* honoured under `hub/`,
+  since a per-line opt-out would turn the ban into a suggestion and every use of it would
+  be a timer nobody can test. CI self-tests both halves of that: a violating module in a
+  scratch directory, and a violating hub module that carries the marker anyway.
 
 ### Rule 2 — A device makes no decisions.
 
@@ -201,8 +209,8 @@ the diff forever.
 ## 3. Reading the enforcement yourself
 
 ```bash
-make lint     # byte-compile sim/ and tools/, then the wall-clock AST check (rule 1)
-make test     # unit suite: rules 2, 3 and 5 have direct tests under sim/tests/
+make lint     # byte-compile sim/, hub/ and tools/, then the wall-clock AST check (rule 1)
+make test     # unit suites: rules 2, 3 and 5 have direct tests under sim/tests/ and hub/tests/
 make sim      # every scenario, in virtual time (all five rules, in a house)
 ```
 

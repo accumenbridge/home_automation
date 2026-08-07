@@ -81,6 +81,7 @@ from typing import (
     Tuple,
 )
 
+from veyviz_agent.series import number as _number
 from veyviz_agent.types import Alert, AlertTier
 
 _LOG = logging.getLogger("veyviz.fleet")
@@ -421,23 +422,6 @@ class Rollout:
             "finished_at": self.finished_at,
             "nodes": {name: update.as_dict() for name, update in self.updates.items()},
         }
-
-
-def _number(value: Any) -> Optional[float]:
-    """A float from a device reading, or ``None`` when it is not one.
-
-    ``UNAVAILABLE`` raises on ``__float__`` rather than converting, which is the
-    behaviour this function exists to absorb: an unknown uptime is not a zero
-    uptime, and treating it as one would read as a reboot every time a node
-    disconnects.
-    """
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return number if math.isfinite(number) else None
 
 
 def _text(value: Any) -> Optional[str]:

@@ -1,0 +1,8 @@
+# Scripts are sequences a person runs on purpose, so unlike `automations.yaml`
+# there is nothing wrong with one existing -- it is a shortcut, not a policy.
+#
+# It is empty anyway, because everything the customer can ask for today they ask
+# for through the app, which talks to the agent's local API over the LAN. A
+# script here would be a second command surface with no notification policy, no
+# hold check and no firing log behind it.
+{}

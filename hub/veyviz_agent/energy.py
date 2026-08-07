@@ -74,13 +74,13 @@ switch buys the most time.
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from veyviz_agent.rules import LoadKind
+from veyviz_agent.series import number as _number
 from veyviz_agent.tariff import (
     CURRENT_ORDER,
     CycleType,
@@ -375,24 +375,6 @@ class BatterySpec:
 
 
 # --------------------------------------------------------------------- helpers
-
-
-def _number(value: Any) -> Optional[float]:
-    """A finite float, or ``None`` for anything that is not a usable reading.
-
-    ``sim.esphome_api.UNAVAILABLE`` raises on ``__float__`` rather than
-    converting, so it lands here as "no reading" -- which is the entire point of
-    the sentinel. ``bool`` is excluded because a switch state is not a
-    measurement, and NaN because ESPHome uses it to mean missing.
-    """
-    if value is None or isinstance(value, bool):
-        return None
-    if not isinstance(value, (int, float)):
-        return None
-    number = float(value)
-    if not math.isfinite(number):
-        return None
-    return number
 
 
 def _kind(value: Any) -> Optional[LoadKind]:

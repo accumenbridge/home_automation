@@ -83,6 +83,7 @@ from typing import (
     Tuple,
 )
 
+from veyviz_agent.series import is_unknown as _is_unknown, truthy as _truthy
 from veyviz_agent.types import RoomState
 
 _LOG = logging.getLogger("veyviz.rules")
@@ -385,32 +386,10 @@ def _polar_sun_is_up(day_of_year: int, lat: float, lon: float, zenith: float) ->
 # -------------------------------------------------------------------- context
 
 
-def _is_unknown(value: Any) -> bool:
-    """True when a state carries no usable information.
-
-    ``UNAVAILABLE`` from the device API is neither a number nor a string and
-    raises on arithmetic, so it lands here rather than being silently coerced
-    to zero. Deliberately duck-typed: the hub cannot import the simulator, and
-    on real hardware the same idea arrives as a NaN with ``missing_state`` set.
-    """
-    if value is None:
-        return True
-    if isinstance(value, (bool, str)):
-        return False
-    if isinstance(value, (int, float)):
-        return math.isnan(float(value))
-    return True
-
-
-def _truthy(value: Any) -> bool:
-    """Interpret a binary entity state, without guessing at an unknown one."""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"on", "true", "yes", "1"}
-    if isinstance(value, (int, float)):
-        return bool(value)
-    return False
+# ``_is_unknown`` and ``_truthy`` come from :mod:`veyviz_agent.series`. The
+# engine's private copies read the state word ``"open"`` as false where every
+# other module read it as true, which would have been a hold the engine failed to
+# see the first time a site wired a contact to one.
 
 
 @dataclass(frozen=True)

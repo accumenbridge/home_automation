@@ -88,6 +88,11 @@ from typing import (
     Tuple,
 )
 
+from veyviz_agent.series import (
+    in_window as _in_window,
+    number as _finite,
+    solve_symmetric_2x2 as _solve2x2,
+)
 from veyviz_agent.types import Alert, AlertTier, Confidence, Reading
 
 _LOG = logging.getLogger("veyviz.climate")
@@ -728,27 +733,6 @@ class ThermalModel:
 # ------------------------------------------------------------------ the fit
 
 
-def _solve2(
-    a11: float, a12: float, a22: float, b1: float, b2: float
-) -> Optional[Tuple[float, float]]:
-    """Solve a symmetric 2x2 system, or None when it is degenerate.
-
-    Degenerate means the two effects are not separable from this data -- for
-    instance every sample was taken with the compressor running, so nothing
-    distinguishes "the AC cools well" from "the room does not warm". Returning
-    None is the honest answer; inverting a near-singular matrix would return
-    enormous coefficients that fit the noise perfectly.
-    """
-    determinant = a11 * a22 - a12 * a12
-    scale = max(abs(a11 * a22), abs(a12 * a12), 1e-12)
-    if abs(determinant) <= 1e-9 * scale:
-        return None
-    return (
-        (b1 * a22 - b2 * a12) / determinant,
-        (a11 * b2 - a12 * b1) / determinant,
-    )
-
-
 def fit_thermal_model(
     room: str,
     samples: Sequence[ThermalSample],
@@ -812,7 +796,7 @@ def fit_thermal_model(
         s_uu = sum(u * u for _d, u, _r in rows)
         s_dy = sum(d * r for d, _u, r in rows)  # type: ignore[operator]
         s_uy = sum(u * r for _d, u, r in rows)
-        solved = _solve2(s_dd, s_du, s_uu, s_dy, s_uy)
+        solved = _solve2x2(s_dd, s_du, s_uu, s_dy, s_uy)
         if solved is None:
             return None
         k_gain, cool_coefficient = solved
@@ -837,7 +821,7 @@ def fit_thermal_model(
         s_uu = sum(u * u for _d, u, _r in rows)
         s_y = sum(r for _d, _u, r in rows)
         s_uy = sum(u * r for _d, u, r in rows)
-        solved = _solve2(n, s_u, s_uu, s_y, s_uy)
+        solved = _solve2x2(n, s_u, s_uu, s_y, s_uy)
         if solved is None:
             return None
         intercept, cool_coefficient = solved
@@ -1153,24 +1137,6 @@ class PendingCommand:
 
 
 # ---------------------------------------------------------------- the module
-
-
-def _finite(value: Any) -> Optional[float]:
-    """A real number from a device state, or None.
-
-    ``UNAVAILABLE`` raises on ``__float__`` by design, so the ``TypeError``
-    branch is the sentinel arriving rather than an unexpected condition. Booleans
-    are refused too: ``True`` is not 1 W.
-    """
-    if value is None or isinstance(value, (bool, str)):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(number):
-        return None
-    return number
 
 
 class ClimateModule:
@@ -1657,8 +1623,17 @@ class ClimateModule:
         return fitted
 
     def _window(self, room: str, now: datetime) -> List[ThermalSample]:
-        cutoff = now - timedelta(seconds=self.fit_window_s)
-        return [s for s in self._samples.get(room, ()) if s.at >= cutoff]
+        """The samples a refit is allowed to see: the last ``fit_window_s``.
+
+        Rolling rather than cumulative, because a thermal model is a statement
+        about the room as it is now. A fit that still carried February's data
+        would keep insisting the bedroom cools in nine minutes right through
+        April.
+        """
+        return _in_window(
+            self._samples.get(room, ()),
+            since=now - timedelta(seconds=self.fit_window_s),
+        )
 
     def samples(self, room: str) -> Tuple[ThermalSample, ...]:
         """Everything the module has observed about a room, oldest first."""

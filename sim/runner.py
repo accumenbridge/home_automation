@@ -14,15 +14,32 @@ Four statuses, and the distinction between the last two is the point:
     text and the last fifteen world events -- enough to diagnose without
     opening the YAML.
 ``PENDING``
-    The scenario declared ``requires: [hub]`` and Phase 1 has no hub.  It is
+    The scenario declared ``requires: [hub]`` and no hub could be built.  It is
     *not* run: a stub controller that made it pass would be a second source of
-    truth for policy that must live in exactly one place.  Phase 1 does not fail
+    truth for policy that must live in exactly one place.  Phase 1 did not fail
     on PENDING, but every one is listed loudly at the end so the debt stays
     visible.  Setting ``VEYVIZ_REQUIRE_ALL=1`` promotes PENDING to a failure,
     which is what Phase 3 turns on.
 ``ERROR``
     The scenario could not be loaded or blew up while running.  A scenario that
     cannot run is worse than one that fails, so it exits non-zero too.
+
+WHERE THE HUB COMES IN
+----------------------
+``requires: [hub]`` is not a to-do marker.  It is the scenario saying "the
+behaviour I am about to assert belongs to the hub, not to the devices", and
+:func:`hub_controller` is what honours it: for those scenarios -- and only those
+-- the runner builds a real :class:`~veyviz_agent.agent.VeyvizAgent` from the
+same install survey the simulator builds the house from, and hands it to the
+harness.  Every other scenario still runs under
+:class:`~sim.controller.NullController`, which is a positive statement rather
+than an omission: ``hub_offline_wall_switch_still_works`` proves the wall switch
+works with *nothing* attached, and it can only prove that if nothing is.
+
+The import goes one way.  ``hub/`` never imports ``sim`` -- the hub ships to
+real hardware and a dependency on the simulator would be one that cannot ship --
+so the edge lives here, in the simulator, and it is soft: a tree with no hub in
+it reports PENDING exactly as before instead of failing to start.
 
 Nothing here reads the wall clock.  Durations are reported in *virtual* time,
 which is the only time the simulation has and the only one that is reproducible.
@@ -35,8 +52,9 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from sim.controller import Controller
 from sim.harness import (
     SCENARIOS_DIR,
     Scenario,
@@ -48,7 +66,22 @@ from sim.harness import (
     run_scenario,
 )
 
-__all__ = ["main", "run", "exit_code_for", "require_all_enabled"]
+__all__ = [
+    "main",
+    "run",
+    "exit_code_for",
+    "require_all_enabled",
+    "hub_controller",
+    "HUB_DIR",
+    "HUB_REQUIREMENT",
+]
+
+#: The hub package lives beside ``sim/`` rather than on the path, because it is
+#: a separate deliverable that ships to a box in somebody's utility cupboard.
+HUB_DIR = Path(__file__).resolve().parent.parent / "hub"
+
+#: The capability a scenario declares when its assertions are about hub policy.
+HUB_REQUIREMENT = "hub"
 
 #: Set to ``1`` to make a PENDING scenario fail the run.  Phase 3 turns this on
 #: in CI, which is what stops the hub-dependent scenarios from being deferred
@@ -70,6 +103,51 @@ def exit_code_for(results: Sequence[ScenarioResult], *, require_all: bool = Fals
     if require_all:
         bad = bad | {Status.PENDING}
     return 1 if any(result.status in bad for result in results) else 0
+
+
+def hub_controller(scenario: Scenario) -> Optional[Controller]:
+    """A live Veyviz hub for ``scenario``, or ``None`` if it does not want one.
+
+    The agent is built from ``sim/world/houses/<house>.yaml`` -- the same
+    install survey :class:`~sim.harness.Harness` builds the world from -- and
+    from nothing else.  A scenario cannot hand-configure the hub: it says which
+    house it is in, and the hub commissions itself against that house exactly as
+    it would on a real site, off the survey and the entity lists the nodes
+    publish at attach.
+
+    Args:
+        scenario: the loaded scenario.
+
+    Returns:
+        A controller for a scenario declaring ``requires: [hub]``, or ``None``
+        for one that does not -- and also ``None`` when the hub package is not
+        importable, which leaves the scenario PENDING rather than ERROR.  A tree
+        checked out without ``hub/`` is a Phase 1 tree, and it should report
+        itself as one.
+
+    Raises:
+        SiteConfigurationError: if the house cannot be commissioned.  That is a
+            real defect and it is not swallowed: a hub scenario silently running
+            without a hub would be the one failure mode this whole seam exists
+            to prevent.
+    """
+    if HUB_REQUIREMENT not in scenario.requires:
+        return None
+    if str(HUB_DIR) not in sys.path:
+        sys.path.insert(0, str(HUB_DIR))
+    try:
+        from veyviz_agent.site import build_agent
+    except ImportError:  # pragma: no cover - a tree with no hub in it
+        print(
+            f"no hub package under {HUB_DIR}; "
+            f"{scenario.name} stays PENDING",
+            file=sys.stderr,
+        )
+        return None
+
+    from sim.world.house import load_house
+
+    return build_agent(load_house(scenario.house), site=scenario.house)
 
 
 def _load_all(paths: Iterable[Path]) -> List[tuple]:
@@ -127,7 +205,22 @@ def run(
             continue
 
         assert scenario is not None
-        result = run_scenario(scenario)
+        try:
+            controller = hub_controller(scenario)
+        except Exception:  # a house the hub refuses to commission is a defect
+            import traceback
+
+            results.append(
+                ScenarioResult(
+                    scenario=scenario,
+                    status=Status.ERROR,
+                    error=traceback.format_exc(),
+                )
+            )
+            print(f"ERROR   {scenario.name:<42} the hub will not commission this house", file=out)
+            print(_indent(results[-1].error or ""), file=out)
+            continue
+        result = run_scenario(scenario, controller=controller)
         results.append(result)
         print(result.summary_line(), file=out)
         for check in result.failures:

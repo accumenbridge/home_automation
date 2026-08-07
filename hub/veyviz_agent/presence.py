@@ -81,11 +81,11 @@ and silence must eventually expire an occupancy rather than freeze it.
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
+from veyviz_agent.series import number as _number, truthy as _truthy
 from veyviz_agent.types import RoomState
 
 _LOG = logging.getLogger("veyviz.presence")
@@ -150,8 +150,6 @@ _ENTITY_DEFAULTS: Dict[str, str] = {
     "still_energy_entity": "mmwave_still_energy",
 }
 
-_TRUE_WORDS = frozenset({"on", "true", "yes", "1"})
-
 
 class PresenceConfigurationError(ValueError):
     """A zone that cannot be commissioned as described.
@@ -163,41 +161,11 @@ class PresenceConfigurationError(ValueError):
 
 
 # ------------------------------------------------------------- state coercion
-
-
-def _truthy(value: Any) -> bool:
-    """Interpret a binary entity state without guessing at an unknown one.
-
-    ``UNAVAILABLE`` from the device API is neither a bool nor a number and lands
-    on the final ``False``: a sensor that is not reporting is not reporting
-    presence. Deliberately duck-typed, because the hub must not import the
-    simulator and the same idea arrives from real firmware as a NaN with
-    ``missing_state`` set.
-    """
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in _TRUE_WORDS
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return not math.isnan(number) and bool(number)
-    return False
-
-
-def _number(value: Any) -> Optional[float]:
-    """A numeric reading, or None when the device has nothing to say.
-
-    Never performs arithmetic on the value before deciding: the API's
-    ``UNAVAILABLE`` sentinel raises on comparison precisely so that a caller
-    which averages it into a total gets an exception instead of a wrong number,
-    and this function is the one place the hub is allowed to look at it.
-    """
-    if value is None or isinstance(value, (bool, str)):
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return None if math.isnan(number) else number
-    return None
+#
+# ``_truthy`` and ``_number`` come from :mod:`veyviz_agent.series`. A PIR that is
+# not reporting is not reporting presence, and that judgement must read the same
+# here as it does in the rule engine -- a radar energy the two modules disagreed
+# about would be a light that came on for a sensor the hub thought was dark.
 
 
 def _clears(energy: Optional[float], gate: float) -> bool:

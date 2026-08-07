@@ -679,6 +679,18 @@ def test_the_esphome_uploader_maps_names_to_configs(tmp_path: Any) -> None:
     with pytest.raises(UploadError, match="not on PATH"):
         missing.upload("sw_bed1", NEW)
 
+    present = EsphomeOtaUploader(str(tmp_path), binary="/bin/true")
+    with pytest.raises(UploadError, match="no ESPHome config"):
+        present.upload("sw_bed1", NEW)
+
+    # With a config in place the subprocess is really run: /bin/true stands in
+    # for a working toolchain and /bin/false for one that refused the image.
+    (tmp_path / "sw-bed1.yaml").write_text("# a device config\n", encoding="utf-8")
+    assert present.upload("sw_bed1", NEW) is True
+    failing = EsphomeOtaUploader(str(tmp_path), binary="/bin/false")
+    with pytest.raises(UploadError, match="failed"):
+        failing.upload("sw_bed1", NEW)
+
 
 # =================================================================== hygiene
 

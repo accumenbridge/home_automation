@@ -57,6 +57,12 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 from veyviz_agent import llm
 from veyviz_agent.llm import CannotAutomate, Draft, Vocabulary
 from veyviz_agent.rules import LoadBinding, LoadKind, Rule
+from veyviz_agent.series import (
+    in_window as _in_window,
+    median as _median,
+    number as _number,
+    truthy as _truthy,
+)
 from veyviz_agent.types import Alert, AlertTier, Proposal
 
 _LOG = logging.getLogger("veyviz.suggest")
@@ -190,40 +196,12 @@ class Suggestion:
 
 
 # ------------------------------------------------------------------ helpers
-
-
-def _truthy(value: Any) -> bool:
-    """Interpret a switch state without guessing at an unknown one."""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"on", "true", "yes", "1"}
-    if isinstance(value, (int, float)):
-        return bool(value)
-    return False
-
-
-def _number(value: Any) -> Optional[float]:
-    """A usable float, or None. UNAVAILABLE and NaN both land in None."""
-    if value is None or isinstance(value, (bool, str)):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    if number != number or number in (float("inf"), float("-inf")):
-        return None
-    return number
-
-
-def _median(values: Sequence[float]) -> Optional[float]:
-    if not values:
-        return None
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return ordered[middle]
-    return (ordered[middle - 1] + ordered[middle]) / 2.0
+#
+# ``_truthy``, ``_number`` and ``_median`` come from
+# :mod:`veyviz_agent.series`. This module proposes automations from what it
+# watched the household do by hand, so it has to read a switch state exactly as
+# the rule engine that would execute the proposal reads it -- otherwise the
+# suggestion and the rule would disagree about what "on" was.
 
 
 def _as_time(at: datetime) -> dtime:
@@ -418,7 +396,7 @@ class SuggestModule:
         """
         cutoff = now - timedelta(days=self.window_days)
         before = len(self._observations)
-        self._observations = [o for o in self._observations if o.at > cutoff]
+        self._observations = _in_window(self._observations, since=cutoff)
         return before - len(self._observations)
 
     # ------------------------------------------------------------- patterns

@@ -114,6 +114,11 @@ from typing import (
     Tuple,
 )
 
+from veyviz_agent.series import (
+    in_window as _in_window,
+    least_squares as _least_squares,
+    number as _finite,
+)
 from veyviz_agent.tariff import CURRENT_ORDER, CycleType, TariffOrder, energy_charge, rupees
 from veyviz_agent.types import Alert, AlertTier, Confidence, Reading
 
@@ -936,13 +941,13 @@ def classify_change(
     mean_y = sum(ys) / n
     flat_sse = sum((y - mean_y) ** 2 for y in ys)
 
-    # ---- trend model: y = a + b x
-    mean_x = sum(xs) / n
-    sxx = sum((x - mean_x) ** 2 for x in xs)
-    sxy = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys))
-    slope = 0.0 if sxx <= 0.0 else sxy / sxx
-    intercept = mean_y - slope * mean_x
-    trend_sse = sum((y - (intercept + slope * x)) ** 2 for x, y in zip(xs, ys))
+    # ---- trend model: y = a + b x, from the one regression in the hub.
+    # A refusal (every point on the same day) is a slope of zero and a residual
+    # equal to the flat model's -- the line bought nothing, which is exactly what
+    # "no trend was fittable" means to everything downstream.
+    trend = _least_squares(xs, ys)
+    slope = 0.0 if trend is None else trend.slope
+    trend_sse = flat_sse if trend is None else trend.sse
     span = xs[-1] - xs[0]
     drift = slope * span
 
@@ -1079,23 +1084,12 @@ def fit_metric_baseline(
         span = ambient_max - ambient_min
         if len(warm) >= MIN_BASELINE_CYCLES and span >= MIN_TEMP_SPAN_C:
             warm_values = [v for _t, v in warm]
-            mean_v = sum(warm_values) / len(warm_values)
-            sxx = sum((t - ambient_mean) ** 2 for t in temps)
-            sxy = sum(
-                (t - ambient_mean) * (v - mean_v) for t, v in warm
-            )
-            if sxx > 0.0:
-                candidate_slope = sxy / sxx
-                candidate_intercept = mean_v - candidate_slope * ambient_mean
-                sse = sum(
-                    (v - (candidate_intercept + candidate_slope * t)) ** 2
-                    for t, v in warm
-                )
-                sst = sum((v - mean_v) ** 2 for v in warm_values)
-                r_squared = 0.0 if sst <= 0.0 else 1.0 - sse / sst
+            fit = _least_squares(temps, warm_values)
+            if fit is not None:
+                r_squared = fit.r_squared
                 if r_squared >= MIN_TEMP_R2:
-                    slope = candidate_slope
-                    intercept = candidate_intercept
+                    slope = fit.slope
+                    intercept = fit.intercept
 
     return MetricBaseline(
         metric=metric,
@@ -1112,24 +1106,6 @@ def fit_metric_baseline(
 
 
 # -------------------------------------------------------------- cycle tracker
-
-
-def _finite(value: Any) -> Optional[float]:
-    """A real number from a device state, or None.
-
-    ``sim.esphome_api.UNAVAILABLE`` raises on ``__float__`` by design, so the
-    TypeError branch is the sentinel arriving rather than an unexpected
-    condition. Booleans are refused: a relay's ``True`` is not one watt.
-    """
-    if value is None or isinstance(value, (bool, str)):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    if not math.isfinite(number):
-        return None
-    return number
 
 
 @dataclass
@@ -1492,15 +1468,18 @@ class VitalsModule:
         since: Optional[datetime] = None,
         until: Optional[datetime] = None,
     ) -> List[CycleRecord]:
-        """Completed cycles for one appliance in a window, oldest first."""
-        out = []
-        for record in self._records.get(appliance, ()):
-            if since is not None and record.ended_at < since:
-                continue
-            if until is not None and record.ended_at > until:
-                continue
-            out.append(record)
-        return out
+        """Completed cycles for one appliance in a window, oldest first.
+
+        A cycle is dated by when it *ended*, not when it started: a geyser that
+        ran across midnight belongs to the day it finished heating, which is the
+        day its energy was billed.
+        """
+        return _in_window(
+            self._records.get(appliance, ()),
+            since=since,
+            until=until,
+            key=lambda record: record.ended_at,
+        )
 
     # ----------------------------------------------------------- the baseline
 

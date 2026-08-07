@@ -55,11 +55,44 @@ jobs:
           fi
           echo "linter correctly rejected the violation"
 
+      # The hub's allowance is narrower than the simulator's and the difference
+      # is the whole value of extending the check: RealClock may read wall time,
+      # nothing else in hub/ may, and `# noqa: wallclock` does not buy an
+      # exemption there. A per-line opt-out would turn the ban into a suggestion,
+      # and every use of it would be a timer that cannot be tested. This writes a
+      # module that reaches for the wall clock *and* carries the noqa marker, and
+      # fails if the linter lets it through.
+      - name: Self-test the hub's wall-clock allowance
+        run: |
+          cat > hub/veyviz_agent/zz_ci_selftest.py <<'PY'
+          from datetime import datetime
+
+
+          class NotRealClock:
+              def now(self):
+                  return datetime.now()  # noqa: wallclock
+          PY
+          if python tools/check_no_wallclock.py hub/veyviz_agent/zz_ci_selftest.py; then
+            rm -f hub/veyviz_agent/zz_ci_selftest.py
+            echo "check_no_wallclock passed a hub module that reads wall time -- the linter is broken"
+            exit 1
+          fi
+          rm -f hub/veyviz_agent/zz_ci_selftest.py
+          echo "linter correctly refused a hub module outside RealClock"
+
       - name: Lint
         run: make lint
 
-      - name: Unit tests
-        run: make test
+      - name: Simulator unit tests
+        run: make test-sim
+
+      # Separate from the simulator's step so a failure names which side broke.
+      # This runs the four `requires: [hub]` scenarios end to end as well as the
+      # per-module suites, so an assembly mistake -- a presence zone commissioned
+      # with the wrong cutoff, a tariff module pointed at the geyser's CT -- fails
+      # here even though every module is individually correct.
+      - name: Hub unit tests and scenarios
+        run: make test-hub
 
       - name: Scenarios
         run: make sim
@@ -164,6 +197,10 @@ jobs:
         run: make install
 
       # Thresholds live in the Makefile so `make coverage` locally and CI agree
-      # on what "covered enough" means.
+      # on what "covered enough" means. `make coverage` gates the simulator and
+      # the hub, and inside the hub it gates rules.py, presence.py,
+      # house_state.py and tariff.py individually -- the Phase 3 contract names
+      # those four, and a package average would let any one of them rot behind
+      # the other nineteen.
       - name: Tests with coverage
         run: make coverage

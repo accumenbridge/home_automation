@@ -1,0 +1,109 @@
+# Veyviz hub -- Home Assistant base configuration.
+#
+# Home Assistant is the *host* here, not the brain. It owns device transport and
+# state: it holds the ESPHome native-API connections, keeps the entity registry,
+# renders the local dashboard and stores the recorder history. Every decision --
+# when a light comes on, whether a body count rising is an intruder, when to warn
+# about a slab crossing -- lives in `hub/veyviz_agent/`, which runs as a custom
+# integration on this instance and reads the same LAN connections.
+#
+# That split is deliberate and it is the reason this file is short.
+#
+#   * Policy expressed as HA automations would be policy split across two
+#     authorities -- a YAML rule here and a typed rule object in `rules.py` --
+#     disagreeing at 2 a.m. with no log that shows which one won. So there are
+#     no automations here. `automations.yaml` is an empty list and says why.
+#   * Policy expressed as HA automations is also policy that cannot be tested.
+#     The simulator drives `veyviz_agent` against virtual devices at a month a
+#     second; it cannot drive an HA automation at all.
+#
+# What HA is genuinely better at than we would be -- discovery, the entity
+# registry, the recorder, the local dashboard, the mobile app's push transport,
+# TLS on the LAN -- it keeps.
+#
+# Ports: 8123 (HA, local UI + API). The ESPHome dashboard, when installed as an
+# add-on, is 6052. Neither is exposed to the internet by this file, and the
+# hub's own promise -- control never traverses the cloud -- is what makes that a
+# configuration choice rather than a loss of function.
+
+default_config:
+
+homeassistant:
+  name: !secret site_name
+  # Kochi. Latitude and longitude are load-bearing rather than cosmetic: the
+  # outdoor lighting rule is dusk-to-dawn off the solar almanac and never off a
+  # lux sensor, because a porch lamp on a photocell lights itself.
+  latitude: !secret site_latitude
+  longitude: !secret site_longitude
+  elevation: !secret site_elevation
+  unit_system: metric
+  currency: INR
+  country: IN
+  # Asia/Kolkata has no DST, so a fixed offset is exact and every timestamp the
+  # hub writes is directly comparable with a KSEB bill.
+  time_zone: Asia/Kolkata
+  # The agent's own package. Registered as an integration rather than run as a
+  # sidecar so it shares HA's event loop and its ESPHome connections instead of
+  # opening a second set beside them.
+  packages: !include_dir_named packages
+
+# ---------------------------------------------------------------- the devices
+#
+# Nodes are discovered over mDNS and adopted from the UI, so there is no static
+# device list here: a house that gained a switch module would otherwise need a
+# file edit and a restart. The encryption key is per-node and lives in the
+# ESPHome dashboard's own store, not here.
+esphome:
+
+# ---------------------------------------------------------------- the history
+#
+# The recorder is HA's, and it is deliberately short: fine-grained state history
+# is a debugging convenience, and anything the product actually reasons over --
+# energy series, appliance baselines, the event log, alert history -- is written
+# to the agent's own SQLite store, which has the rollup and the retention policy
+# the reasoning needs. Two stores is one more than ideal; the alternative is
+# either losing HA's UI history or bending the agent's retention to HA's.
+recorder:
+  purge_keep_days: 7
+  commit_interval: 5
+  exclude:
+    domains:
+      - automation
+      - update
+    entity_globals:
+      - sensor.*_uptime
+      - sensor.*_wifi_signal
+
+# The long-term statistics HA keeps for a sensor with a `state_class` are what
+# the dashboard's energy page draws. They survive the recorder purge above.
+energy:
+
+logger:
+  default: warning
+  logs:
+    # The agent's own loggers. `veyviz.house_state` at info is what makes "why
+    # did my house alert" answerable from the log alone.
+    veyviz: info
+    veyviz.house_state: info
+    veyviz.site: info
+    custom_components.veyviz: info
+
+# ---------------------------------------------------------------- the network
+#
+# The app talks to the hub over the LAN. `http` is bound to the local interfaces
+# and there is no `cloudhook`, no `remote_ui` and no reverse tunnel configured
+# here: remote access is the cloud layer's job and it must not be on the path of
+# a light switch. A hub whose control path went through a proxy the customer's
+# ISP could drop would be a hub that stops working when their internet does.
+http:
+  server_port: 8123
+  use_x_forwarded_for: false
+  ip_ban_enabled: true
+  login_attempts_threshold: 10
+
+frontend:
+  themes: !include_dir_merge_named themes
+
+automation: !include automations.yaml
+script: !include scripts.yaml
+scene: !include scenes.yaml

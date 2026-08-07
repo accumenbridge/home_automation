@@ -346,11 +346,14 @@ reproducible on any machine on any day, or it is worthless as a gate:
   result — otherwise "it failed in CI once" becomes something you re-run instead of read.
 
 This is enforced, not merely requested: `tools/check_no_wallclock.py` parses every module
-under `sim/` and `tools/` with `ast` and fails the build on `time.sleep`, `time.time`,
-`time.monotonic`, `datetime.now`, `datetime.utcnow`, `date.today`, or a call into the
-shared `random` module that is not a seeded `random.Random(seed)`. It resolves import
-aliases, so `import time as t; t.sleep(1)` is caught too. `make lint` runs it. A genuine
-exception carries `# noqa: wallclock` on the line, so it shows up in review.
+under `sim/`, `hub/` and `tools/` with `ast` and fails the build on `time.sleep`,
+`time.time`, `time.monotonic`, `datetime.now`, `datetime.utcnow`, `date.today`, or a call
+into the shared `random` module that is not a seeded `random.Random(seed)`. It resolves
+import aliases, so `import time as t; t.sleep(1)` is caught too. `make lint` runs it. A
+genuine exception under `sim/` carries `# noqa: wallclock` on the line, so it shows up in
+review. Under `hub/` there is no such hatch: the only code allowed to read the host clock
+is `veyviz_agent.clock.RealClock`, and everything else runs on the clock the agent was
+handed — which under the harness is this simulator's `VirtualClock`.
 
 **Where randomness comes from.** `World.rng` is a `random.Random` seeded from the
 scenario's `seed:`. Sensor noise, occupancy jitter and anything else stochastic draws from
@@ -454,8 +457,9 @@ make sim                                  # every scenario; non-zero on FAIL or 
 python -m sim.runner --scenario tank_overflow_prevention -v
 python -m sim.runner --list               # what is there
 make sim-json                             # machine-readable results
-make test                                 # unit suite
-make coverage                             # unit suite with the coverage floor
+make test                                 # unit suites: simulator and hub
+make test-hub                             # hub only, four hub scenarios included
+make coverage                             # both suites, with the coverage floors
 make lint                                 # byte-compile + the wall-clock ban
 VEYVIZ_REQUIRE_ALL=1 make sim             # PENDING counts as a failure (Phase 3)
 ```

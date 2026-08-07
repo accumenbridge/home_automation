@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail the build if simulation code reaches for real time or unseeded randomness.
+"""Fail the build if the simulator or the hub reaches for real time.
 
 Rule 1 of the Veyviz build contract says every instant in the simulator comes
 from :class:`sim.clock.VirtualClock` and every random draw comes from a seeded
@@ -7,6 +7,25 @@ from :class:`sim.clock.VirtualClock` and every random draw comes from a seeded
 sleeps takes ninety real days to simulate ninety days, and a scenario that reads
 ``datetime.now()`` passes in June and fails in December.  Either one turns a
 regression test into a coin toss, and a coin toss cannot gate a release.
+
+The same rule governs ``hub/``, for a different reason and with a stricter
+allowance.  The hub schedules four-week appliance baselines, thirty-day billing
+cycles and three-day vacancy timers; a module that read wall time could not be
+tested at all, because the test would take four weeks.  Everything below
+``agent.clock`` / ``agent.every()`` therefore runs on an injected clock, and the
+one place in the hub permitted to read the host's clock is
+:class:`veyviz_agent.clock.RealClock` -- the adapter whose entire job is to be
+that boundary.
+
+THE ESCAPE HATCH DOES NOT REACH THE HUB
+---------------------------------------
+``# noqa: wallclock`` is honoured under ``sim/``, where an occasional deliberate
+exception is a judgement call worth making visible in a diff.  It is *not*
+honoured under ``hub/``.  A per-line opt-out is exactly how "no wall clock in the
+hub" becomes "no wall clock in the hub except in the seven places somebody was in
+a hurry", and each of those places is a timer that cannot be tested.  The hub's
+allowance is structural instead: see :data:`WALLCLOCK_ALLOWED`, which names one
+class in one file and nothing else.
 
 The check is syntactic, done with :mod:`ast` rather than with a regular
 expression, so ``time.sleep`` inside a docstring or a comment is not a hit and
@@ -28,9 +47,8 @@ What is deliberately *not* flagged:
   because an unseeded generator reproduces nothing.
 * Anything under ``tools/``.  This directory is developer tooling that runs on a
   real machine at a real moment; it is not part of the simulation.
-* Any line carrying ``# noqa: wallclock``.  The escape hatch exists so that a
-  deliberate, explained exception is visible in the diff rather than hidden in a
-  lint config.
+* Anything inside a class named in :data:`WALLCLOCK_ALLOWED` for its file.
+* Any line carrying ``# noqa: wallclock``, in a tree where the hatch applies.
 
 Usage::
 
@@ -60,15 +78,34 @@ __all__ = [
 #: Repository root, derived from this file so the checker works from any cwd.
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-#: Directories scanned when no paths are given on the command line.
-DEFAULT_ROOTS: Tuple[str, ...] = ("sim", "tools")
+#: Directories scanned when no paths are given on the command line.  ``hub`` is
+#: here because a hub that read wall time would be a hub whose four-week
+#: baselines could only be tested in four weeks.
+DEFAULT_ROOTS: Tuple[str, ...] = ("sim", "hub", "tools")
 
 #: Directories whose findings are reported but not treated as failures.  Tooling
-#: legitimately runs in real time; the simulator never does.
+#: legitimately runs in real time; neither the simulator nor the hub does.
 EXEMPT_DIRS: Tuple[str, ...] = ("tools",)
 
 #: Suppression marker.  Must appear on one of the lines the call spans.
 NOQA_MARKER = "# noqa: wallclock"
+
+#: Trees where :data:`NOQA_MARKER` is honoured.  ``hub`` is deliberately absent:
+#: a per-line opt-out would turn the hub's ban into a suggestion, and every use
+#: of it would be a timer nobody can test.  The hub gets
+#: :data:`WALLCLOCK_ALLOWED` instead, which is a whitelist of one.
+NOQA_ROOTS: Tuple[str, ...] = ("sim",)
+
+#: ``repo-relative path -> class names inside it that may read the host clock``.
+#:
+#: ``RealClock`` is the hub's production clock: wrapping ``datetime.now`` and
+#: ``sched`` is its entire purpose, and it is never constructed in a test -- the
+#: simulator's :class:`sim.clock.VirtualClock` satisfies the same protocol.
+#: Naming the class rather than the file is what keeps the allowance honest: a
+#: second class added to ``clock.py`` that reads wall time is still a failure.
+WALLCLOCK_ALLOWED: Dict[str, Tuple[str, ...]] = {
+    "hub/veyviz_agent/clock.py": ("RealClock",),
+}
 
 #: Directory names never worth walking into.
 SKIP_DIRS = frozenset(
@@ -134,6 +171,42 @@ def _dotted_name(node: ast.AST) -> Optional[str]:
     return ".".join(reversed(parts))
 
 
+def _relative(path: Path) -> Optional[str]:
+    """Repo-relative POSIX path, or None for a file outside the tree."""
+    try:
+        return path.resolve().relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return None
+
+
+def _root_of(path: Path) -> Optional[str]:
+    """The top-level directory a file sits under, or None if it is outside."""
+    relative = _relative(path)
+    if relative is None:
+        return None
+    head, _, tail = relative.partition("/")
+    return head if tail else None
+
+
+def _noqa_applies(path: Path) -> bool:
+    """May ``# noqa: wallclock`` suppress a finding in this file?
+
+    Files outside the repository keep the hatch so the CI self-test -- which
+    writes a violating module into a scratch directory -- exercises the ordinary
+    path rather than a special case.
+    """
+    root = _root_of(path)
+    return root is None or root in NOQA_ROOTS
+
+
+def _allowed_classes(path: Path) -> Tuple[str, ...]:
+    """Classes in this file whose bodies may read the host clock."""
+    relative = _relative(path)
+    if relative is None:
+        return ()
+    return WALLCLOCK_ALLOWED.get(relative, ())
+
+
 class _Checker(ast.NodeVisitor):
     """Collects import aliases, then judges every call against them."""
 
@@ -143,6 +216,21 @@ class _Checker(ast.NodeVisitor):
         self.violations: List[Violation] = []
         #: local name -> canonical dotted path it stands for.
         self.aliases: Dict[str, str] = {}
+        self.noqa_applies = _noqa_applies(path)
+        self.allowed_classes = _allowed_classes(path)
+        #: Enclosing class names, outermost first.  Only the outermost matters:
+        #: a nested helper class inside ``RealClock`` is still ``RealClock``'s
+        #: code, and a class defined inside a function is not the allowance.
+        self._classes: List[str] = []
+
+    # ------------------------------------------------------------- classes
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._classes.append(node.name)
+        try:
+            self.generic_visit(node)
+        finally:
+            self._classes.pop()
 
     # ------------------------------------------------------------- imports
 
@@ -209,7 +297,9 @@ class _Checker(ast.NodeVisitor):
     # -------------------------------------------------------------- output
 
     def _flag(self, node: ast.Call, expression: str, reason: str) -> None:
-        if self._suppressed(node):
+        if self._in_allowed_class():
+            return
+        if self.noqa_applies and self._suppressed(node):
             return
         self.violations.append(
             Violation(
@@ -220,6 +310,10 @@ class _Checker(ast.NodeVisitor):
                 reason=reason,
             )
         )
+
+    def _in_allowed_class(self) -> bool:
+        """Is this call inside a class the file is allowed to have?"""
+        return bool(self._classes) and self._classes[0] in self.allowed_classes
 
     def _suppressed(self, node: ast.Call) -> bool:
         """Does any line this call spans carry the escape hatch?"""
@@ -302,8 +396,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         prog="check_no_wallclock",
         description=(
             "Ban wall-clock reads, sleeps and unseeded randomness from the "
-            "simulator, so every scenario is reproducible and runs in "
-            "virtual time."
+            "simulator and the hub, so every scenario is reproducible and "
+            "every hub timer is testable in virtual time."
         ),
     )
     parser.add_argument(
@@ -329,14 +423,34 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(violation.render(REPO_ROOT), file=sys.stderr)
 
     if violations or errors:
+        in_hub = any(_root_of(v.path) == "hub" for v in violations)
+        remedy = (
+            f"If an exception is genuinely correct, put {NOQA_MARKER!r} on the "
+            "line and say why in a comment."
+        )
+        if in_hub:
+            # Saying "add a noqa" to somebody holding a hub violation would be
+            # advice that does not work, and worse, advice that sounds like the
+            # ban is negotiable. It is not: the hub's timers run for weeks.
+            allowed = ", ".join(
+                f"{path}::{name}"
+                for path, names in sorted(WALLCLOCK_ALLOWED.items())
+                for name in names
+            )
+            remedy = (
+                f"{NOQA_MARKER!r} does not apply under hub/. Every instant in "
+                "the hub comes from the injected clock -- agent.clock and "
+                "agent.every() -- so that a four-week appliance baseline can be "
+                "tested in a second instead of in four weeks. The only code "
+                f"permitted to read the host clock is: {allowed}."
+            )
         print(
             f"\ncheck_no_wallclock: {len(violations)} violation(s) and "
             f"{len(errors)} unreadable file(s) across {scanned} file(s).\n"
-            "All simulated time comes from sim.clock.VirtualClock and all "
-            "randomness from a seeded random.Random -- a scenario that sleeps or "
-            "reads the host clock is not reproducible.\n"
-            f"If an exception is genuinely correct, put {NOQA_MARKER!r} on the "
-            "line and say why in a comment.",
+            "All simulated time comes from sim.clock.VirtualClock, all hub time "
+            "from the injected Clock, and all randomness from a seeded "
+            "random.Random -- code that sleeps or reads the host clock is "
+            "neither reproducible nor testable.\n" + remedy,
             file=sys.stderr,
         )
         return 1

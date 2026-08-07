@@ -92,7 +92,6 @@ prove it.
 from __future__ import annotations
 
 import logging
-import math
 import random
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -110,6 +109,12 @@ from typing import (
 
 from veyviz_agent.climate import ACCommand
 from veyviz_agent.rules import LoadBinding, LoadKind, NEVER_AUTOMATED, load_bindings
+from veyviz_agent.series import (
+    is_unknown as _is_unknown,
+    number as _number,
+    text as _text,
+    truthy as _truthy,
+)
 from veyviz_agent.types import Alert, AlertTier, Confidence, HouseMode, Reading
 
 _LOG = logging.getLogger("veyviz.guardian")
@@ -259,8 +264,6 @@ BATTERY_SERIES = "guardian.battery"
 #: Bounded logs -- a hub that runs for a year must not accumulate the SD card.
 DEFAULT_LOG_LIMIT = 500
 
-_TRUE_WORDS = frozenset({"on", "true", "yes", "1", "open", "wet", "detected"})
-
 #: Mirrors ``rules._RELAY_RE``. Restated rather than imported because it is a
 #: naming convention of the switch firmware, not a rule-engine internal, and
 #: Guardian consults the same ``hold<n>`` channels for the same reason.
@@ -278,65 +281,12 @@ class GuardianConfigurationError(ValueError):
 
 
 # -------------------------------------------------------------- state reading
-
-
-def _truthy(value: Any) -> bool:
-    """Read a binary entity without inventing an answer for an unknown one.
-
-    ``UNAVAILABLE`` from the device API is neither a bool nor a number and lands
-    on the final ``False``: a leak sensor that is not reporting is not reporting
-    a leak. Duck-typed rather than imported, because the hub must not import the
-    simulator and the same idea arrives from real firmware as a NaN with
-    ``missing_state`` set.
-    """
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in _TRUE_WORDS
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return not math.isnan(number) and bool(number)
-    return False
-
-
-def _number(value: Any) -> Optional[float]:
-    """A numeric reading, or ``None`` when the device has nothing to say.
-
-    Never performs arithmetic before deciding: the API's ``UNAVAILABLE``
-    sentinel raises on comparison precisely so a caller that averages it into a
-    total gets an exception rather than a wrong number.
-    """
-    if value is None or isinstance(value, (bool, str)):
-        return None
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return None if math.isnan(number) or math.isinf(number) else number
-    return None
-
-
-def _is_unknown(value: Any) -> bool:
-    """Is this reading *absent*, as opposed to false?
-
-    The distinction decides whether a manual hold blocks. ``UNAVAILABLE`` is a
-    sentinel object rather than a value -- comparing it raises, deliberately --
-    so it lands on the final ``True`` here alongside ``None`` and NaN, and a
-    hold the hub cannot currently read is treated as a hold rather than as
-    permission.
-    """
-    if value is None:
-        return True
-    if isinstance(value, (bool, str)):
-        return False
-    if isinstance(value, (int, float)):
-        return math.isnan(float(value))
-    return True
-
-
-def _text(value: Any) -> str:
-    """A text-sensor reading, or the empty string for anything unreadable."""
-    if isinstance(value, str):
-        return value.strip()
-    return ""
+#
+# ``_truthy``, ``_number``, ``_is_unknown`` and ``_text`` all come from
+# :mod:`veyviz_agent.series`. Guardian is the module that decides whether to
+# close a motorised water main on a leak sensor's word, so "what does an
+# unreadable sensor mean" is the last question in the hub that should have had a
+# private answer.
 
 
 # ------------------------------------------------------------------ vocabulary

@@ -24,13 +24,48 @@ sim-json: ## Run scenarios and emit machine-readable results
 	$(PY) -m sim.runner --json
 
 .PHONY: test
-test: ## Run all unit tests
+test: test-sim test-hub ## Run all unit tests
+
+.PHONY: test-sim
+test-sim: ## Simulator unit tests
 	$(PYTEST) sim/tests -q
 
+# The hub is not on the default import path: it ships as a container with
+# `hub/` as its root, not as a wheel installed next to the simulator, and
+# putting it on sys.path implicitly here would hide the day that stops being
+# true. PYTHONPATH says out loud what the container's WORKDIR will say.
+.PHONY: test-hub
+test-hub: ## Hub agent unit tests, plus the four hub scenarios end to end
+	PYTHONPATH=hub $(PYTEST) hub/tests -q
+
 .PHONY: coverage
-coverage: ## Run tests with coverage thresholds enforced
+coverage: coverage-sim coverage-hub ## Run tests with coverage thresholds enforced
+
+.PHONY: coverage-sim
+coverage-sim: ## Simulator coverage
 	$(PYTEST) sim/tests -q \
 	  --cov=sim --cov-report=term-missing --cov-fail-under=80
+
+# Two gates, not one. The total catches a module nobody tested at all; the
+# per-module loop catches the case the total cannot see -- four well-covered
+# modules carrying one that is barely covered. The Phase 3 contract names those
+# four by name, so they are named here rather than left to an average.
+HUB_COVERAGE_FLOOR ?= 80
+CONTRACT_MODULES := rules presence house_state tariff
+
+.PHONY: coverage-hub
+coverage-hub: ## Hub coverage, with the contract's four modules gated individually
+	PYTHONPATH=hub $(PYTEST) hub/tests -q \
+	  --cov=veyviz_agent --cov-report=term-missing \
+	  --cov-fail-under=$(HUB_COVERAGE_FLOOR)
+	@for module in $(CONTRACT_MODULES); do \
+	  $(PY) -m coverage report --include="*/veyviz_agent/$$module.py" \
+	    --fail-under=$(HUB_COVERAGE_FLOOR) > /dev/null || { \
+	      echo "coverage below $(HUB_COVERAGE_FLOOR)% on veyviz_agent/$$module.py"; \
+	      $(PY) -m coverage report --include="*/veyviz_agent/$$module.py"; \
+	      exit 1; }; \
+	done
+	@echo "coverage: $(CONTRACT_MODULES) each at or above $(HUB_COVERAGE_FLOOR)%"
 
 .PHONY: mutation
 mutation: ## Prove the safety scenarios can actually fail
@@ -41,7 +76,7 @@ lint: lint-python ## Lint everything that exists at this phase
 
 .PHONY: lint-python
 lint-python: ## Byte-compile check + wall-clock ban check
-	$(PY) -m compileall -q sim tools > /dev/null
+	$(PY) -m compileall -q sim hub/veyviz_agent hub/tests tools > /dev/null
 	$(PY) tools/check_no_wallclock.py
 
 .PHONY: lint-firmware

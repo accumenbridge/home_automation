@@ -99,7 +99,6 @@ could not be tested in a suite that has to run in under a second.
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass
 from datetime import datetime, time as dtime, timedelta
 from enum import Enum
@@ -115,6 +114,7 @@ from typing import (
     Tuple,
 )
 
+from veyviz_agent.series import truthy as _truthy
 from veyviz_agent.types import Alert, AlertTier, HouseMode, RoomState
 
 _LOG = logging.getLogger("veyviz.house_state")
@@ -194,8 +194,6 @@ RESPONSE = "notify"
 #: Bounded logs -- a hub that runs for a year must not accumulate the SD card.
 DEFAULT_LOG_LIMIT = 500
 
-_TRUE_WORDS = frozenset({"on", "true", "yes", "1", "open", "detected"})
-
 
 class HouseStateConfigurationError(ValueError):
     """A house description the module refuses to commission.
@@ -232,25 +230,11 @@ _INFERENCE_MODES: Tuple[HouseMode, ...] = (HouseMode.AWAY, HouseMode.VACANT)
 
 
 # -------------------------------------------------------------- state reading
-
-
-def _truthy(value: Any) -> bool:
-    """Read a binary entity state without inventing an answer for an unknown one.
-
-    ``UNAVAILABLE`` from the device API is neither a bool nor a number and falls
-    through to ``False``: a contact that is not reporting is not reporting an
-    opening. Duck-typed rather than imported, because the hub must not import
-    the simulator and the same idea arrives from real firmware as a NaN with
-    ``missing_state`` set.
-    """
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in _TRUE_WORDS
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return not math.isnan(number) and bool(number)
-    return False
+#
+# ``_truthy`` is imported from :mod:`veyviz_agent.series` rather than written
+# here. A contact that is not reporting is not reporting an opening, and that
+# judgement has to read identically in every module or an entity string one of
+# them has never heard of becomes a door the house did not notice.
 
 
 def _parse_time(value: Any, *, what: str) -> dtime:

@@ -874,8 +874,18 @@ def test_the_three_harness_scenarios_pass() -> None:
 # --------------------------------------------------------------------- runner
 
 
-def test_a_pending_scenario_is_not_run_and_does_not_fail_the_build(tmp_path: Path) -> None:
-    """A stub controller that made it pass would be a second source of truth."""
+def test_a_pending_scenario_is_not_run_and_does_not_fail_the_build(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """With no hub to attach, a hub scenario reports PENDING and is not run.
+
+    Phase 3 ships a hub, so the runner normally builds one -- see
+    :func:`test_a_hub_scenario_is_run_once_there_is_a_hub`. This is the other
+    branch: a tree checked out without ``hub/`` is a Phase 1 tree and must
+    report itself as one rather than failing to start. A stub controller that
+    made the scenario pass would be a second source of truth for policy that
+    lives in exactly one place.
+    """
     write_scenario(
         tmp_path,
         "needs_a_hub",
@@ -886,6 +896,7 @@ def test_a_pending_scenario_is_not_run_and_does_not_fail_the_build(tmp_path: Pat
             ],
         ),
     )
+    monkeypatch.setattr("sim.runner.hub_controller", lambda scenario: None)
     stream = io.StringIO()
     results = run(directory=tmp_path, stream=stream)
     assert [r.status for r in results] == [Status.PENDING]
@@ -894,8 +905,31 @@ def test_a_pending_scenario_is_not_run_and_does_not_fail_the_build(tmp_path: Pat
     assert "PENDING" in stream.getvalue()
 
 
-def test_require_all_promotes_pending_to_a_failure(tmp_path: Path) -> None:
+def test_a_hub_scenario_is_run_once_there_is_a_hub(tmp_path: Path) -> None:
+    """``requires: [hub]`` is a routing key, not a to-do marker.
+
+    The scenario below asserts something only a controller can satisfy, so a
+    runner that quietly left it PENDING with a hub sitting right there would be
+    hiding the very thing Phase 3 exists to prove.
+    """
+    write_scenario(
+        tmp_path,
+        "needs_a_hub",
+        scenario_mapping(
+            requires=["hub"],
+            assertions=[
+                {"at": "12:01", "alert": "intruder", "count": 0, "because": BECAUSE}
+            ],
+        ),
+    )
+    results = run(directory=tmp_path, stream=io.StringIO())
+    assert [r.status for r in results] == [Status.PASS]
+    assert exit_code_for(results, require_all=True) == 0
+
+
+def test_require_all_promotes_pending_to_a_failure(tmp_path: Path, monkeypatch) -> None:
     write_scenario(tmp_path, "needs_a_hub", scenario_mapping(requires=["hub"]))
+    monkeypatch.setattr("sim.runner.hub_controller", lambda scenario: None)
     results = run(directory=tmp_path, stream=io.StringIO())
     assert exit_code_for(results, require_all=False) == 0
     assert exit_code_for(results, require_all=True) == 1
@@ -951,7 +985,10 @@ def test_runner_exits_one_when_a_scenario_errors(tmp_path: Path) -> None:
 
 
 def test_require_all_changes_the_process_exit_code(tmp_path: Path, monkeypatch) -> None:
+    # The hub-less branch again: PENDING is only reachable when no controller
+    # can be built, and the exit code is what CI actually gates on.
     write_scenario(tmp_path, "needs_a_hub", scenario_mapping(requires=["hub"]))
+    monkeypatch.setattr("sim.runner.hub_controller", lambda scenario: None)
     monkeypatch.delenv("VEYVIZ_REQUIRE_ALL", raising=False)
     assert main(["--dir", str(tmp_path)]) == 0
     monkeypatch.setenv("VEYVIZ_REQUIRE_ALL", "1")

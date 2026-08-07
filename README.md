@@ -51,14 +51,16 @@ Python 3.11. Nothing else — no broker, no database, no hardware, no network be
 ```bash
 make install    # pytest, pytest-cov, PyYAML
 make sim        # run every scenario headless; exits non-zero if any fails
-make test       # unit suite
+make test       # unit suites: simulator and hub
 ```
 
 Then:
 
 ```bash
+make test-sim                                 # simulator only
+make test-hub                                 # hub agent only, scenarios included
 make lint                                     # byte-compile + the wall-clock ban
-make coverage                                 # unit suite with the coverage floor
+make coverage                                 # both suites, with the coverage floors
 make mutation                                 # prove the safety scenarios can fail
 make check                                    # everything CI runs
 python -m sim.runner --list                   # what scenarios exist
@@ -96,7 +98,9 @@ the house — enough to diagnose without opening the YAML.
 
 1. **All time is virtual; all randomness is seeded.** No sleeps, no wall clock. Fifty-six
    simulated days run in seconds and reproduce exactly. Enforced by
-   `tools/check_no_wallclock.py` in `make lint`.
+   `tools/check_no_wallclock.py` in `make lint`, across `sim/` and `hub/` alike — the hub
+   schedules on the clock it was handed, and the one class permitted to read the host's
+   is `veyviz_agent.clock.RealClock`.
 2. **A device makes no decisions.** Its entire permitted intelligence is the wall-switch
    reflex, the pump interlocks and the relay restore policy — the three things that must
    survive the hub being dead. Every *when* lives on the hub, where it can be changed

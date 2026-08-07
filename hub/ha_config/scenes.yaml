@@ -1,0 +1,10 @@
+# No scenes. A scene sets several channels at once from a saved snapshot, and
+# the snapshot is taken without asking what is on those channels now -- which is
+# how a "goodnight" scene switches off the circuit somebody's immersion rod is
+# plugged into, or the pooja lamp.
+#
+# The two loads the rule engine refuses to automate are refused because of what
+# they can be, not because of which relay they sit on, and a scene has no way to
+# consult that. If scenes are added later they go through the engine, so the
+# same refusal applies to them.
+[]

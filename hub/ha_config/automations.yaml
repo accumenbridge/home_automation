@@ -1,0 +1,34 @@
+# Deliberately empty, and it must stay that way.
+#
+# Every automation Veyviz runs is a typed rule object in
+# `hub/veyviz_agent/rules.py`, instantiated for this house by
+# `hub/veyviz_agent/site.py` from the install survey. None of them is a Home
+# Assistant automation, and adding one here would be adding a second authority
+# on the same question.
+#
+# Three reasons, in the order they will bite:
+#
+#   1. **It could not be tested.** The simulator drives `veyviz_agent` against
+#      virtual devices at a month a second and every scenario in `sim/scenarios`
+#      is a test of that code. There is no way to drive an automation in this
+#      file at all, so a rule written here ships unexercised.
+#
+#   2. **It could not be refused.** The rule engine will not automate a socket
+#      or a pooja lamp -- a socket can have an immersion rod in it, and a shrine
+#      going dark because an automation decided so is a different kind of harm.
+#      That refusal is enforced at load time against what the survey says each
+#      relay actually drives. An automation written here bypasses it entirely.
+#
+#   3. **It could not be explained.** The app answers "why did the light come
+#      on" from the engine's firing log, and the monthly report is assembled
+#      from the alert store. A rule that fired here appears in neither.
+#
+# A household that wants a light automated says so in the survey:
+#
+#     hub:
+#       automate: [light_living]
+#
+# which produces exactly the policy-table rule for that load, with its daylight
+# check, its hold check and its dwell -- and refuses the request outright if the
+# load is one the table does not automate.
+[]

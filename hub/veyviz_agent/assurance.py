@@ -81,11 +81,15 @@ tested at all, and this is the one module whose tests have to cover months.
 from __future__ import annotations
 
 import logging
-import math
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+from veyviz_agent.series import (
+    median as _median,
+    readable as _readable,
+    truthy as _truthy,
+)
 from veyviz_agent.types import Alert, AlertTier, RoomState
 
 _LOG = logging.getLogger("veyviz.assurance")
@@ -191,8 +195,6 @@ HEARTBEAT_KEY = "assurance.heartbeat"
 
 DEFAULT_LOG_LIMIT = 500
 
-_TRUE_WORDS = frozenset({"on", "true", "yes", "1", "detected"})
-
 
 class AssuranceConfigurationError(ValueError):
     """A monitoring promise that cannot be kept as described.
@@ -204,54 +206,17 @@ class AssuranceConfigurationError(ValueError):
 
 
 # -------------------------------------------------------------- state reading
-
-
-def _truthy(value: Any) -> bool:
-    """Read a binary entity without inventing an answer for an unknown one."""
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in _TRUE_WORDS
-    if isinstance(value, (int, float)):
-        number = float(value)
-        return not math.isnan(number) and bool(number)
-    return False
-
-
-def _readable(value: Any) -> bool:
-    """Can this entity be read at all right now?
-
-    The heartbeat's whole basis. ``UNAVAILABLE`` -- and the NaN real firmware
-    sends with ``missing_state`` -- mean the hub has no current knowledge of
-    this sensor, which is a different thing from the sensor reporting nothing
-    interesting. Duck-typed rather than imported, because the hub must not
-    import the simulator.
-    """
-    if value is None:
-        return False
-    if isinstance(value, bool):
-        return True
-    if isinstance(value, (int, float)):
-        return not math.isnan(float(value))
-    if isinstance(value, str):
-        return True
-    # Anything else is a sentinel object: UNAVAILABLE is exactly this case, and
-    # it is deliberately not compared or coerced -- doing arithmetic on it
-    # raises, which is the behaviour that stops it being averaged into a total.
-    return False
+#
+# ``_truthy``, ``_readable`` and ``_median`` come from
+# :mod:`veyviz_agent.series`. ``_readable`` is the heartbeat's whole basis --
+# "every sensor I watch has gone unreadable" is how a safety promise notices it
+# has stopped being kept -- so it must mean the same thing here as everywhere
+# else, or the promise would fail silently in exactly one module.
 
 
 def _seconds_into_day(at: datetime) -> float:
     """Local seconds since midnight. The unit every marker is learned in."""
     return at.hour * 3600.0 + at.minute * 60.0 + at.second + at.microsecond / 1e6
-
-
-def _median(values: Sequence[float]) -> float:
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2:
-        return ordered[middle]
-    return (ordered[middle - 1] + ordered[middle]) / 2.0
 
 
 # ------------------------------------------------------------------ vocabulary
@@ -394,9 +359,16 @@ class Routine:
         if not by_day:
             return None
         values = list(by_day.values())
-        median = _median(values)
-        spread = _median([abs(value - median) for value in values])
-        return cls(marker=marker, median_s=median, spread_s=spread, days=len(by_day))
+        middle = _median(values)
+        # Median of absolute deviations, not a standard deviation: one night
+        # somebody was up at 4am must not widen tomorrow's tolerance by an hour.
+        spread = (
+            None if middle is None
+            else _median([abs(value - middle) for value in values])
+        )
+        if middle is None or spread is None:  # pragma: no cover - by_day is non-empty
+            return None
+        return cls(marker=marker, median_s=middle, spread_s=spread, days=len(by_day))
 
 
 # --------------------------------------------------------------- config keys

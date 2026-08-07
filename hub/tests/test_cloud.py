@@ -13,15 +13,20 @@ count, because a queue that loses one record and duplicates another has the
 right count and the wrong content, and the wrong content here is a caretaker's
 visit that never made it to the family.
 
-No test sleeps, no test reads wall time, and no test opens a socket. The two
-threaded tests synchronise on :class:`threading.Event` so they are deterministic
-rather than merely usually-passing.
+No test sleeps and no test reads wall time. The two threaded tests synchronise
+on :class:`threading.Event` so they are deterministic rather than merely
+usually-passing. One test connects a socket -- to a closed port on 127.0.0.1,
+to prove :class:`HttpsTransport` turns a refused connection into a
+:class:`TransportError` rather than letting an ``OSError`` escape into the
+worker. Nothing here reaches the internet.
 """
 
 from __future__ import annotations
 
 import ast
 import heapq
+import socket
+import ssl
 import sys
 import threading
 from datetime import datetime, timedelta
@@ -39,6 +44,7 @@ from veyviz_agent.cloud import (
     QUEUE_CONFIG_KEY,
     CloudModule,
     Envelope,
+    HttpsTransport,
     MemoryTransport,
     TransportError,
     _is_durable,
@@ -611,6 +617,31 @@ def test_cloud_reads_no_wall_clock() -> None:
             value = node.func.value
             if isinstance(value, ast.Name):
                 assert (value.id, node.func.attr) not in banned
+
+
+def test_the_https_transport_opens_nothing_until_it_sends() -> None:
+    """Constructing the production transport must not touch the network.
+
+    A hub with a cloud subscription it cannot currently reach is an ordinary
+    Tuesday, and a constructor that dialled out would make ``CloudModule``
+    construction -- which happens during boot -- depend on the ISP.
+    """
+    transport = HttpsTransport("cloud.example", token="t", timeout_s=0.5)
+    assert transport.context.check_hostname is True
+    assert transport.context.verify_mode is ssl.CERT_REQUIRED
+
+    # A refused connection is a TransportError, not an OSError escaping into
+    # the worker. Bound and closed so the port is guaranteed refused rather
+    # than merely probably unused, and it is loopback: no test reaches the
+    # internet.
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+
+    unreachable = HttpsTransport("127.0.0.1", port=port, timeout_s=0.5)
+    with pytest.raises(TransportError):
+        unreachable.send([Envelope(id=1, kind="alert.leak", payload={})])
 
 
 def test_transport_errors_are_caught_not_propagated(house: House) -> None:
