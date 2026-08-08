@@ -1,17 +1,36 @@
 # Veyviz local stack.
 #
-# `docker compose up` now brings up the Phase 4 cloud and its database. The
-# simulator is still here and still needs nothing -- no hardware, no broker, no
-# database, no network beyond pip -- because the scenarios are the specification
-# and a specification you cannot run on a laptop on a train is a document, not a
-# test. That is why `sim` carries `profiles: [checks]`: `up` starts the service
-# you want running, and the checks are something you *run*, once, on demand.
-#
-#   docker compose up                        # postgres, migrations, the cloud API
-#   docker compose run --rm sim              # lint, unit suite, scenarios, mutation check
-#   docker compose run --rm sim make test    # unit suite (including cloud, against postgres)
-#   docker compose run --rm sim bash         # poke around
+#   docker compose up                        # the simulator, the hub and the cloud
+#   docker compose run --rm checks           # lint, every Python suite, scenarios, mutation
+#   docker compose run --rm checks bash      # poke around
 #   docker compose run --rm cloud-migrate    # re-apply migrations by hand
+#
+# `up` starts five containers: a virtual house with nothing attached (`sim`), a
+# virtual house with a real hub attached and its local API published on :8123
+# (`hub`), PostgreSQL, the migration step, and the cloud API on :8080. That is
+# the README's headline, and it is a claim `make compose-check` tests rather
+# than a sentence this file hopes is still true.
+#
+# WHY THERE ARE TWO HOUSES AND NOT ONE
+# ------------------------------------
+# `sim/esphome_api.py` is an in-process model of the ESPHome native API: the
+# message surface, the entity semantics, the reconnect backoff -- and no socket
+# anywhere in it. That is deliberate. What has to be faithful is what the hub
+# *sees*; a hand-rolled wire protocol would be a second thing to keep true and
+# the first thing to drift. The consequence is that a hub in one container
+# cannot dial a simulator in another, so the two services demonstrate two
+# different claims instead of sharing one house:
+#
+#   sim   the house with NOTHING in charge of it. Rule 2 of the architecture
+#         says a device makes no decisions, and the wall-switch reflex, the pump
+#         interlocks and the relay restore policy have to survive a dead hub.
+#         This container is that claim running, with no hub in it to help.
+#   hub   the same house with a real VeyvizAgent commissioned off the same
+#         install survey, serving the API the phone client talks to.
+#
+# Both run `tools/dev_stack.py`, which is also what `make dev-stack-smoke`
+# exercises in CI -- so the command line in this file is one that has been
+# executed, not one that looks plausible.
 #
 # WHY MIGRATIONS ARE THEIR OWN SERVICE
 # ------------------------------------
@@ -23,57 +42,109 @@
 # advisory lock -- but "survives" is not "is designed to". Schema changes are a
 # deploy step. The topology here says so.
 #
-# The firmware checks are deliberately not in here; see the note on the sim
+# The firmware checks are deliberately not in here; see the note on the `checks`
 # service's command.
 
 name: veyviz
 
+x-python-sim: &python-sim
+  # A stock image, not a Dockerfile: the simulator's and the hub's only
+  # dependency is PyYAML, and a build step would be one more thing to keep in
+  # sync with requirements-dev.txt for no gain. The repo is bind-mounted, so an
+  # edit on the host is live in the container on the next restart.
+  image: python:3.11-slim
+  working_dir: /app
+  volumes:
+    - .:/app
+    # Keeping pip's cache in a named volume makes a re-run take seconds instead
+    # of re-downloading the same three wheels every time.
+    - pip-cache:/root/.cache/pip
+  environment:
+    PYTHONUNBUFFERED: "1"
+    PYTHONDONTWRITEBYTECODE: "1"
+  restart: unless-stopped
+
 services:
-  # ---------------------------------------------------------------- Phase 1
+  # ------------------------------------------------- Phase 1: the simulator
+  # The virtual house, live, with no controller attached. `--speed 60` runs a
+  # virtual minute per real second, so a day of house behaviour goes past in
+  # twenty-four minutes; `docker compose logs -f sim` is the house talking.
+  #
+  # Nothing is published from this container. The simulator has no network
+  # surface by design -- see the note at the top of this file -- and a port that
+  # nothing listens on would be an invitation to look for one.
   sim:
-    # A stock image, not a Dockerfile: the simulator's only dependencies are
-    # pytest and PyYAML, and a build step would be one more thing to keep in
-    # sync with requirements-dev.txt for no gain.
-    image: python:3.11-slim
-    working_dir: /app
-    # Not started by `docker compose up`. This service runs the checks and exits;
-    # a stack whose `up` blocks on a five-minute test run is a stack nobody uses
-    # to bring the cloud up, which is what `up` is now for.
-    profiles: ["checks"]
-    volumes:
-      - .:/app
-      # Keeping pip's cache in a named volume makes a re-run take seconds
-      # instead of re-downloading the same three wheels every time.
-      - pip-cache:/root/.cache/pip
+    <<: *python-sim
     environment:
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"
-      # Phase 3 sets this to 1 in CI, which promotes every hub-dependent
-      # scenario from PENDING to a hard failure.
-      VEYVIZ_REQUIRE_ALL: "${VEYVIZ_REQUIRE_ALL:-0}"
-      # `make test` now includes the cloud suite, and the cloud suite talks to a
-      # real PostgreSQL because row-level security is the property under test and
-      # no in-memory engine has any. These point it at the `postgres` service.
-      VEYVIZ_PG_HOST: postgres
-      VEYVIZ_PG_PORT: "5432"
-      VEYVIZ_PG_SUPERUSER: postgres
-    depends_on:
-      postgres:
-        condition: service_healthy
-    # The simulator half of `make check`, spelled out rather than `make check`
-    # itself. Phase 2 added `lint-firmware` and `entity-diff` to that target and
-    # both shell out to `.venv-esphome/bin/esphome`, whose shebang is an
-    # absolute path on the machine that ran `make firmware-toolchain`. The repo
-    # is bind-mounted, so on a developer's laptop that venv is *present* in this
-    # container and *unusable* -- which fails louder and less usefully than not
-    # being there at all. The firmware checks want the toolchain, so they run on
-    # the host or in CI's separate firmware job:
-    #
-    #   make firmware-toolchain && make lint-firmware entity-diff
+      VEYVIZ_HOUSE: "${VEYVIZ_HOUSE:-default}"
+      VEYVIZ_SPEED: "${VEYVIZ_SPEED:-60}"
     command: >
-      bash -lc "apt-get update -qq && apt-get install -y -qq --no-install-recommends make
-      && pip install --quiet -r requirements-dev.txt -r cloud/requirements.txt
-      && make lint test sim mutation"
+      bash -lc "pip install --quiet -r requirements-dev.txt
+      && exec python3 tools/dev_stack.py house
+      --house \"$$VEYVIZ_HOUSE\" --speed \"$$VEYVIZ_SPEED\""
+
+  # ------------------------------------------------------- Phase 3: the hub
+  # The on-premises brain. Talks the ESPHome native API to the nodes, holds every
+  # automation decision, and keeps working with the internet cut -- which is why
+  # it is a service here and not a cloud endpoint. It does not depend on
+  # `postgres` and it must never be made to: a hub that needed the cloud's
+  # database to switch a light would be rule 1 broken in one line of YAML.
+  #
+  #   curl http://localhost:8123/api/v1/health
+  #   curl http://localhost:8123/api/v1/state
+  hub:
+    <<: *python-sim
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      VEYVIZ_HOUSE: "${VEYVIZ_HOUSE:-default}"
+      VEYVIZ_SPEED: "${VEYVIZ_SPEED:-60}"
+      # Empty by default, and deliberately so. `ApiModule` allows unauthenticated
+      # reads from loopback only, and a request arriving through a published
+      # Docker port comes from the bridge gateway -- so with no token a curl from
+      # the host gets 401, which is correct rather than broken. To reach it:
+      #
+      #   VEYVIZ_API_TOKEN=$(openssl rand -hex 16) docker compose up -d hub
+      #   curl -H "Authorization: Bearer $VEYVIZ_API_TOKEN" \
+      #        http://localhost:8123/api/v1/health
+      #
+      # There is no default value because a development token written into this
+      # file is a development token in the git history, and auth everybody
+      # already has is worse than none.
+      VEYVIZ_API_TOKEN: "${VEYVIZ_API_TOKEN:-}"
+    ports:
+      # The hub's local API. Published to the host only; inside the container it
+      # binds 0.0.0.0, which `require_local_bind` makes you ask for explicitly
+      # because on a real hub that is a decision about a flat home LAN.
+      - "8123:8123"
+    command: >
+      bash -lc "pip install --quiet -r requirements-dev.txt
+      && exec python3 tools/dev_stack.py hub
+      --house \"$$VEYVIZ_HOUSE\" --speed \"$$VEYVIZ_SPEED\"
+      --bind 0.0.0.0 --port 8123"
+    healthcheck:
+      # Runs inside the container, so the request arrives on loopback and the
+      # unauthenticated-read window applies -- but it presents the token as well
+      # when one is set, because setting one closes that window. A hub that is up
+      # but has not commissioned its house answers with ok=false and stays
+      # unhealthy, which is the honest answer.
+      test:
+        - CMD
+        - python3
+        - -c
+        - |
+          import json, os, sys, urllib.request
+          request = urllib.request.Request("http://127.0.0.1:8123/api/v1/health")
+          token = os.environ.get("VEYVIZ_API_TOKEN", "").strip()
+          if token:
+              request.add_header("Authorization", "Bearer " + token)
+          sys.exit(0 if json.loads(urllib.request.urlopen(request, timeout=5).read()).get("ok") else 1)
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
 
   # ----------------------------------------------------- Phase 4: the database
   # One cluster, one database, three roles. The roles and every row-level
@@ -162,45 +233,78 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-  # ------------------------------------------------------- Phase 3: the hub
-  # The on-premises brain. Talks the ESPHome native API to the nodes on the LAN,
-  # holds every automation decision, and keeps working with the internet cut --
-  # which is why it is a service here and not a cloud endpoint.
+  # ------------------------------------------------------------- the checks
+  # Not started by `docker compose up`: this service runs the suite and exits,
+  # and a stack whose `up` blocks on a five-minute test run is a stack nobody
+  # uses to bring the house up -- which is what `up` is for.
   #
-  # hub:
-  #   build: ./hub
-  #   working_dir: /app
-  #   volumes:
-  #     - ./hub:/app
-  #     - hub-data:/var/lib/veyviz          # local event store, survives restarts
-  #   environment:
-  #     # The hub's own local store, not the cloud's database. It must never be
-  #     # pointed at `postgres` below: a hub that needed the cloud's database to
-  #     # switch a light would be rule 1 broken in one line of YAML.
-  #     VEYVIZ_DB_URL: sqlite:////var/lib/veyviz/hub.db
-  #     VEYVIZ_CLOUD_URL: http://cloud:8080
-  #     # Point the hub at the simulator instead of real nodes. The hub must not
-  #     # be able to tell the difference; if it can, the simulator is wrong.
-  #     VEYVIZ_DEVICE_BACKEND: sim
-  #   ports:
-  #     - "6052:6052"                        # ESPHome dashboard
-  #     - "8123:8123"                        # hub API / local UI
-  #   restart: unless-stopped
+  #   docker compose run --rm checks                     # the whole set
+  #   docker compose run --rm checks make test-python    # unit suites only
+  #   docker compose run --rm checks bash                # a shell in the same image
+  checks:
+    <<: *python-sim
+    profiles: ["checks"]
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      # Phase 3 sets this to 1 in CI, which promotes every hub-dependent
+      # scenario from PENDING to a hard failure.
+      VEYVIZ_REQUIRE_ALL: "${VEYVIZ_REQUIRE_ALL:-1}"
+      # `make test` includes the cloud suite, and the cloud suite talks to a real
+      # PostgreSQL because row-level security is the property under test and no
+      # in-memory engine has any. These point it at the `postgres` service.
+      VEYVIZ_PG_HOST: postgres
+      VEYVIZ_PG_PORT: "5432"
+      VEYVIZ_PG_SUPERUSER: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    # The Python half of `make check`, spelled out rather than `make check`
+    # itself, and the omissions are deliberate:
+    #
+    # * `lint-firmware` and `entity-diff` shell out to `.venv-esphome/bin/
+    #   esphome`, whose shebang is an absolute path on the machine that ran
+    #   `make firmware-toolchain`. The repo is bind-mounted, so on a developer's
+    #   laptop that venv is *present* in this container and *unusable*, which
+    #   fails louder and less usefully than not being there at all. Run those on
+    #   the host or in CI's firmware job:
+    #       make firmware-toolchain && make lint-firmware entity-diff
+    # * `test-app` and `typecheck-app` need Node 22, which this image has not
+    #   got. CI's `app` job runs them; on a laptop, `make test-app`.
+    # * `compose-check` would need a Docker socket inside a Docker container.
+    command: >
+      bash -lc "apt-get update -qq && apt-get install -y -qq --no-install-recommends make
+      && pip install --quiet -r requirements-dev.txt -r cloud/requirements.txt
+      && make lint test-python sim mutation licence check-vision-config dev-stack-smoke"
 
   # ------------------------------------------------ Phase 6: edge vision
   # Camera inference on the local box. Frames never leave the house; only events
-  # do. It gets a device mapping for the accelerator and, when there is one, a
-  # GPU reservation -- both of which are why this is its own service rather than
-  # a thread inside the hub.
+  # do. Left commented because, unlike every service above, it cannot be made to
+  # work by uncommenting it, and two things are missing rather than one:
+  #
+  #   * there is no `edge-vision/Dockerfile` yet. The image needs ffmpeg >= 6.0
+  #     on top of python:3.11-slim -- the rkmpp build on an RK3588 -- which is
+  #     the one thing here that cannot be a stock image;
+  #   * `pipeline run` opens the RTSP sources named in its config, and a laptop
+  #     has none.
+  #
+  # Everything else below is real: the entrypoint is the one `pipeline --help`
+  # documents, and `make check-vision-config` validates the very config file this
+  # block mounts. A site deployment is this block, a Dockerfile, and a config
+  # pointed at its own cameras.
   #
   # edge-vision:
   #   build: ./edge-vision
-  #   working_dir: /app
+  #   working_dir: /app                     # so `pipeline` and `models` import
+  #   command: ["python3", "-m", "pipeline", "run", "--config", "/etc/veyviz/site.yaml"]
   #   volumes:
-  #     - ./edge-vision:/app
-  #     - vision-models:/models
-  #   environment:
-  #     VEYVIZ_HUB_URL: http://hub:8123
+  #     - ./edge-vision/pipeline/config.example.yaml:/etc/veyviz/site.yaml:ro
+  #     - vision-clips:/var/lib/veyviz/clips
+  #     - vision-journal:/var/lib/veyviz        # events.jsonl
+  #   # The hub URL goes in the config's `sinks.hub_url`, not in an environment
+  #   # variable: the pipeline deliberately reads its config file and nothing
+  #   # else, so what a box is doing is one file a technician can read.
   #   # devices:
   #   #   - /dev/dri:/dev/dri                # iGPU / VAAPI
   #   #   - /dev/bus/usb:/dev/bus/usb        # Coral / NPU stick
@@ -213,5 +317,5 @@ volumes:
   # Named, so `docker compose down` keeps the tenants you provisioned and
   # `docker compose down -v` is the deliberate way to start over.
   postgres-data:
-  # hub-data:
-  # vision-models:
+  # vision-clips:
+  # vision-journal:

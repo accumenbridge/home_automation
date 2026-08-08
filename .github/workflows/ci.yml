@@ -1,8 +1,25 @@
 name: CI
 
-# Everything Veyviz gates on runs headless. There is no hardware in CI, no
-# broker, no database and no network beyond pip -- the simulator is the
-# specification, so if a change breaks the house, it breaks here first.
+# Everything Veyviz gates on runs headless: no hardware, no broker, no camera,
+# no phone. The simulator is the specification, so if a change breaks the house,
+# it breaks here first.
+#
+# Six jobs, one per thing that can independently be wrong, because a red tick
+# should name the layer without anybody opening a log:
+#
+#   simulation   lint, the simulator/tooling/hub suites, all 20 scenarios, the
+#                mutation check, and the dev stack's entrypoints
+#   cloud        the cloud suite against a real PostgreSQL with real RLS, the
+#                cloud image, and the compose stack `docker compose up` starts
+#   app          Node 22: tsc over the screens, then jest
+#   edge-vision  the pipeline suite and the AGPL licence gate
+#   firmware     ESPHome config validation and the firmware-vs-simulator diff
+#   coverage     every floor in the Makefile, on every tree
+#
+# `make check` runs the same set locally. It needs what these jobs install --
+# Node 22, a PostgreSQL cluster, and the ESPHome venv from `make
+# firmware-toolchain` -- and each of those has a preflight that says so by name
+# rather than failing inside a test runner.
 
 on:
   push:
@@ -26,7 +43,16 @@ jobs:
   simulation:
     name: lint, unit tests, scenarios
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+
+    env:
+      # Phase 3's gate, and it stays on now that the hub exists. A scenario that
+      # declares `requires: [hub]` and cannot get one reports PENDING, which is
+      # honest on a Phase 1 tree and is deferred debt on this one. With this set,
+      # PENDING fails the run -- so a hub that stops being importable, or a
+      # scenario quietly reclassified, is a red tick rather than a line in a
+      # summary nobody reads to the end.
+      VEYVIZ_REQUIRE_ALL: "1"
 
     steps:
       - uses: actions/checkout@v4
@@ -148,6 +174,15 @@ jobs:
       - name: Simulator unit tests
         run: make test-sim
 
+      # The provisioning, calibration and hardware switch-over tools. These are
+      # the three that run against a customer's actual house rather than against
+      # the simulator, so a defect here is one that leaves a signature on a wrong
+      # constant instead of failing a scenario. One test skips without
+      # aioesphomeapi installed, and says so rather than pretending to have
+      # reached a board.
+      - name: Field tooling unit tests
+        run: make test-tools
+
       # Separate from the simulator's step so a failure names which side broke.
       # This runs the four `requires: [hub]` scenarios end to end as well as the
       # per-module suites, so an assembly mistake -- a presence zone commissioned
@@ -166,9 +201,20 @@ jobs:
       - name: Prove the safety scenarios can fail
         run: make mutation
 
+      # `docker compose up` is the README's headline, and the two services it
+      # starts on the simulator's side both run tools/dev_stack.py. A command
+      # line in a compose file that nobody has executed is a container that
+      # comes up dead, and the person who finds out is whoever tried the
+      # quickstart. This runs both entrypoints -- the house with nothing
+      # attached and the house with a real hub attached and its API bound -- on
+      # the same bounded loop the containers run unbounded.
+      - name: The dev stack's entrypoints start
+        run: make dev-stack-smoke
+
       # Kept separate from `make sim` so a machine-readable record of every
-      # scenario -- including the PENDING ones waiting on Phase 3 -- is attached
-      # to the run, not just scraped out of the log.
+      # scenario -- name, status, assertion count, virtual duration -- is
+      # attached to the run rather than scraped out of the log. `|| true` because
+      # the record of a failing run is the one worth keeping.
       - name: Scenario results (JSON)
         if: always()
         run: python -m sim.runner --json > scenario-results.json || true
@@ -296,8 +342,181 @@ jobs:
       - name: Build the cloud image
         run: docker build -t veyviz-cloud:ci ./cloud
 
-      - name: The compose stack is valid
-        run: docker compose config --quiet
+      # Not just `docker compose config --quiet`, which only proves the YAML
+      # parses. The deliverable is that a bare `docker compose up` starts the
+      # simulator, the hub and the cloud together, and the way that claim decays
+      # is somebody parking a service behind a profile to make their own `up`
+      # quieter. `make compose-check` reads the enabled service list and fails
+      # if any of the three has left it.
+      - name: "`docker compose up` starts the hub, the cloud and the simulator"
+        run: make compose-check
+
+  # ------------------------------------------------------------------ Phase 5
+  #
+  # The only job in this workflow that is not Python. Node 22 because
+  # app/package.json declares `engines: {node: ">=22"}`, and `npm ci` rather than
+  # `npm install` because the lockfile is the point: a CI run that resolved its
+  # own dependency tree would be testing a toolchain nobody else has.
+  #
+  # `tsc` and `jest` are separate steps because they check different halves of
+  # the app and a failure in each goes to a different person. jest deliberately
+  # does not render the `.tsx` screens -- that would need an emulator -- so
+  # `tsc --noEmit` is the *only* thing in this repository that checks them at
+  # all, and folding it into the test step would be how it quietly stops running.
+  app:
+    name: app -- typecheck and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+        working-directory: app
+
+      - name: Type-check, screens included
+        run: npx tsc --noEmit
+        working-directory: app
+
+      # --ci makes an unwritten snapshot a failure rather than something the run
+      # helpfully creates and then passes on.
+      - name: Unit tests
+        run: npx jest --ci
+        working-directory: app
+
+      # A `testMatch` that stops matching is the failure mode this app has
+      # already had once: the pattern was `*.test.ts`, the three largest suites
+      # are `*.test.tsx`, and jest reported green over thousands of lines of
+      # tests that had never executed. A count is the cheapest way to notice it
+      # happening again, and it is asserted rather than printed because a number
+      # nobody compares against anything is a number.
+      - name: Every suite in __tests__ is actually collected
+        working-directory: app
+        run: |
+          on_disk=$(ls __tests__/*.test.ts __tests__/*.test.tsx 2>/dev/null | wc -l)
+          collected=$(npx jest --listTests 2>/dev/null | grep -c '__tests__/')
+          echo "test files on disk: ${on_disk}, collected by jest: ${collected}"
+          if [ "${on_disk}" -ne "${collected}" ]; then
+            echo "jest is not collecting every suite in __tests__ -- check testMatch"
+            exit 1
+          fi
+
+  # ------------------------------------------------------------------ Phase 6
+  #
+  # Its own job rather than a step in `simulation`, for one reason: the licence
+  # gate. Its failure is a commercial decision and not a bug, it goes to a
+  # different person than a failing assertion does, and both of those are lost
+  # the moment it is the fourteenth step of a job called "unit tests".
+  #
+  # No GPU, no model weights and no network. The detector under test is a colour
+  # search over synthetically rendered frames -- read docs/phase-6-review.md
+  # section 0 before quoting any accuracy figure this job prints.
+  edge-vision:
+    name: edge vision -- pipeline, and the AGPL licence gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements-dev.txt
+            edge-vision/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          make install
+          python -m pip install -r edge-vision/requirements.txt
+
+      - name: Pipeline, non-scan rules and fixture accuracy
+        run: make test-vision
+
+      # WHY THIS GATE FAILS THE BUILD
+      #
+      # Veyviz installs this software on hardware in a customer's house. That is
+      # distribution, and AGPL-3.0 section 13 then reaches the entire work the
+      # AGPL component is combined with. The two honest outcomes of shipping one
+      # AGPL model wrapper -- and the obvious detector to reach for, Ultralytics
+      # YOLO, is exactly one -- are open-sourcing this repository or buying a
+      # per-deployment enterprise licence. Neither should ever begin with
+      # somebody typing `pip install` on a Friday.
+      - name: AGPL licence gate
+        run: make licence
+
+      # Two self-tests, for the same reason the wall-clock linter and the
+      # firmware validator have them: a gate nobody has watched fail is a gate
+      # that passes forever. They cover the two different ways an AGPL package
+      # arrives, and the gate catches them by two different mechanisms.
+      #
+      # First: *declared* in the tree. requirements-dev.txt gains a line, the
+      # audit reads every requirements*.txt in the repository -- commented-out
+      # optionals included, because that is what somebody uncomments on a site
+      # visit at 9pm -- and must refuse it.
+      - name: Self-test the licence gate against a declared dependency
+        run: |
+          cp requirements-dev.txt "${RUNNER_TEMP}/requirements-dev.txt.bak"
+          printf 'ultralytics>=8.0\n' >> requirements-dev.txt
+          if PYTHONPATH=edge-vision python -m pytest edge-vision/tests/test_licence.py -q; then
+            cp "${RUNNER_TEMP}/requirements-dev.txt.bak" requirements-dev.txt
+            echo "the licence gate accepted a declared AGPL dependency -- the gate is broken"
+            exit 1
+          fi
+          cp "${RUNNER_TEMP}/requirements-dev.txt.bak" requirements-dev.txt
+          echo "gate correctly refused a declared AGPL dependency"
+
+      # Second: *installed*, which is how a transitive dependency arrives and
+      # the case no requirements file can see. A throwaway .dist-info on the
+      # path is a package as far as importlib.metadata is concerned, so this is
+      # the real code path with a real -- if invented -- distribution in it. The
+      # second half matters as much as the first: a gate that only ever rejects
+      # would pass just as happily if it rejected everything.
+      - name: Self-test the licence gate against an installed package
+        run: |
+          mkdir -p "${RUNNER_TEMP}/fakeagpl/zz_fake_agpl-1.0.dist-info"
+          cat > "${RUNNER_TEMP}/fakeagpl/zz_fake_agpl-1.0.dist-info/METADATA" <<'META'
+          Metadata-Version: 2.4
+          Name: zz-fake-agpl
+          Version: 1.0
+          License-Expression: AGPL-3.0-only
+          META
+          if PYTHONPATH="edge-vision:${RUNNER_TEMP}/fakeagpl" python -m pipeline licences > /dev/null; then
+            echo "the audit passed an environment with an AGPL distribution in it -- the gate is broken"
+            exit 1
+          fi
+          echo "audit correctly refused an installed AGPL distribution"
+          if ! PYTHONPATH=edge-vision python -m pipeline licences > /dev/null; then
+            echo "the audit rejects this environment with nothing AGPL in it -- the gate is too strict to be usable"
+            exit 1
+          fi
+          echo "audit accepts an environment with nothing AGPL in it"
+
+      # The file docker-compose.yml's edge-vision block mounts. A config the
+      # shipped example cannot load is a site deployment that will not start.
+      - name: The shipped example site config still loads
+        run: make check-vision-config
+
+      # Printed, not gated: the fixtures are synthetic and the number means what
+      # docs/phase-6-review.md says it means and nothing more. Attaching it to
+      # the run keeps the caveat next to the figure instead of in a document
+      # somebody quotes the figure without reading.
+      - name: Fixture accuracy table, with its caveat
+        if: always()
+        run: |
+          PYTHONPATH=edge-vision:edge-vision/tests \
+            python -m pytest edge-vision/tests/test_accuracy.py -q -s -k accuracy_summary
 
   # Kept out of the simulation job on purpose: installing ESPHome takes minutes
   # and pulls a large dependency tree, and a unit-test failure should be on the
@@ -362,12 +581,19 @@ jobs:
   coverage:
     name: coverage
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Generous because coverage tracing roughly triples the hub suite, which is
+    # already the longest thing in this repository. A timeout that trips on a
+    # slow runner is a red tick that means nothing, and those are how people
+    # learn to re-run rather than read.
+    timeout-minutes: 35
 
-    # `make coverage` now gates the cloud as well, and the cloud suite has no
+    # `make coverage` gates the cloud as well, and the cloud suite has no
     # database-free mode. Rather than let the coverage job quietly skip the third
     # of the tree with the highest floor on it, it gets the same cluster the
-    # cloud job gets.
+    # cloud job gets. Same argument for Node below: `make coverage` now covers
+    # the app too, and a coverage target that silently skipped the only
+    # non-Python tree would report a figure for four fifths of the repository
+    # under a name that reads as all of it.
     services:
       postgres:
         image: postgres:16
@@ -398,17 +624,30 @@ jobs:
           cache-dependency-path: |
             requirements-dev.txt
             cloud/requirements.txt
+            edge-vision/requirements.txt
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: app/package-lock.json
 
       - name: Install dependencies
-        run: make install install-cloud
+        run: |
+          make install install-cloud
+          python -m pip install -r edge-vision/requirements.txt
 
       # Thresholds live in the Makefile so `make coverage` locally and CI agree
       # on what "covered enough" means. `make coverage` gates the simulator, the
-      # hub and the cloud; inside the hub it gates rules.py, presence.py,
-      # house_state.py and tariff.py individually -- the Phase 3 contract names
-      # those four, and a package average would let any one of them rot behind
-      # the other nineteen -- and inside the cloud it gates db.py and app.py the
-      # same way, because db.py is where the tenant context is set and an
-      # untested branch there is an untested branch in the isolation guarantee.
+      # hub, the cloud, edge vision and the app.
+      #
+      # Three of those gate individual modules as well as a package total,
+      # because a total is exactly the thing a well-covered majority hides a
+      # neglected module behind. The hub gates rules.py, presence.py,
+      # house_state.py and tariff.py -- the four the Phase 3 contract names. The
+      # cloud gates db.py and app.py, because db.py is where the tenant context
+      # is set and an untested branch there is an untested branch in the
+      # isolation guarantee. Edge vision gates the three non-scan rule modules.
       - name: Tests with coverage
         run: make coverage

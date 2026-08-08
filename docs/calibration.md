@@ -357,6 +357,23 @@ A record with `"result": "PASS"` and any residual outside §1.5 is a process fai
 and must be caught by the checker that runs over these files, not by a human reading
 them.
 
+**`"bench"` — where the numbers came from.** `tools/calibrate.py` adds one field the
+example above does not carry:
+
+```json
+"bench": {"source": "simulator (a virtual BL0940 with a deliberate gain error)",
+          "simulated": true}
+```
+
+The document assumes a bench because it is a bench procedure, but the tool can run
+the whole of §1 against the simulator with no board in the room, and a file that
+cannot say which it was is a certificate for a serial nobody metered — one that a QR
+code on an enclosure resolves to, and one that `write_record`'s immutability rule
+will then cite to refuse that board's *real* calibration as a duplicate. So a
+simulator run says so in the file, `calibrate.py bl0940` warns at the moment it
+writes one into this directory, and `calibrate.py check-records` refuses it here
+while treating it as ordinary output of a rehearsal anywhere else (`--records`).
+
 ### 1.8 Field verification at commissioning, and after any CT change
 
 You cannot re-calibrate in a customer's house — there is no reference there. You can

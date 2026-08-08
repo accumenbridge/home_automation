@@ -298,15 +298,26 @@ def _load_section(house: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
             entry = _mapping(catalogue.get(load))
             room = str(channel.get("room") or entry.get("room") or spec.get("room") or "")
             kind = _load_kind(load, channel.get("load_kind") or entry.get("kind"), room)
-            out[load] = {
+            binding: Dict[str, Any] = {
                 "kind": kind.value,
                 "target": f"{device}.relay{int(relay)}",
                 "room": room,
-                # The wall plate's own hold switch. A manual hold means the
-                # customer said leave this channel alone, and the engine checks
-                # it before every action.
-                "hold_entity": f"{device}.hold{int(relay)}",
             }
+            # The wall plate's own hold switch. A manual hold means the customer
+            # said leave this channel alone, and the engine checks it before
+            # every action -- but only a channel behind a wall plate has one. A
+            # DB-module contactor has no wall-switch inputs, so naming a
+            # `hold<n>` for it would put an entity no node publishes into the
+            # commissioned config: the engine reads it as UNAVAILABLE for the
+            # life of the install, tools/hardware_mode.py's preflight refuses
+            # the switch to real hardware over it, and the reference it names
+            # can never be honoured. Where the survey does not say a wall switch
+            # is wired, the engine derives the hold from the target instead --
+            # and that derivation checks the node's own entity list first, which
+            # is the check a hard-coded name skips.
+            if channel.get("wall_switch"):
+                binding["hold_entity"] = f"{device}.hold{int(relay)}"
+            out[load] = binding
 
     for device, spec in _devices_of(house, "utility"):
         pump = str(spec.get("pump_load") or "")

@@ -218,16 +218,55 @@ def test_site_config_records_the_wiring_including_what_it_will_not_automate() ->
     loads = config["loads"]
     assert loads["socket_living"]["kind"] == LoadKind.SOCKET.value
     assert loads["pooja_lamp"]["kind"] == LoadKind.POOJA_LAMP.value
+    # A channel behind a wall plate carries the hold switch that plate publishes.
+    assert loads["light_living"]["hold_entity"] == "sw_living.hold1"
+    # The geyser's contactor is in the distribution board, where there is no
+    # wall plate and therefore no `hold1` on the node. The commissioned config
+    # must not name one: an entity no node publishes reads UNAVAILABLE for the
+    # life of the install, and the hub would be carrying a hold reference it can
+    # never honour. The engine derives the hold from the target instead, against
+    # the entity list the node actually published -- which is what
+    # test_rules.py::test_a_channel_with_no_hold_entity_is_not_blocked_by_a_
+    # phantom_one exercises, and it can only be in play if this key is absent.
     assert loads["geyser"] == {
         "kind": "geyser",
         "target": "db.relay1",
         "room": "bath1",
-        "hold_entity": "db.hold1",
     }
     # A light in an outdoor room is a dusk-to-dawn load, not a presence one: a
     # porch lamp on a lux sensor lights itself.
     assert loads["light_outdoor"]["kind"] == LoadKind.OUTDOOR.value
     assert loads["pump"]["level_key"] == "utility.tank_level"
+
+
+def test_the_hub_names_no_hold_channel_the_node_does_not_publish() -> None:
+    """Every ``hold_entity`` in the commissioned config is a real entity.
+
+    The general form of the defect the geyser had: a hold reference the node
+    never publishes reads UNAVAILABLE for the life of the install, so the
+    customer's "leave this alone" on that channel can never be seen -- and
+    ``tools/hardware_mode.py check`` refuses the switch to real hardware over
+    it, which is a preflight failure on a house that is wired correctly.
+
+    Asserted against a *live* attach rather than against a list written here,
+    because ``agent.entities`` is exactly what the node told the hub it has.
+    """
+    loaded = scenario("night_wander_no_alert")
+    agent = hub_controller(loaded)
+    harness = Harness(loaded, controller=agent)
+    try:
+        holds = {
+            load: spec["hold_entity"]
+            for load, spec in agent.config["loads"].items()
+            if spec.get("hold_entity")
+        }
+        assert holds, "no load carries a hold: the check below would be vacuous"
+        missing = {
+            load: hold for load, hold in holds.items() if hold not in agent.entities
+        }
+        assert not missing, f"hold entities no node publishes: {missing}"
+    finally:
+        harness.close()
 
 
 def test_a_bare_survey_automates_nothing() -> None:

@@ -1,3 +1,24 @@
-pytest>=8.0
-pytest-cov>=5.0
-PyYAML>=6.0
+# Everything `make check` needs, and nothing else.
+#
+# Three packages gate five trees: the simulator, the hub, the vision pipeline,
+# the firmware tooling and the mutation check all run on this file alone. That
+# is not frugality for its own sake -- it is what lets `make sim` run the whole
+# specification on a laptop on a train, and what keeps a contributor from
+# needing a compiler toolchain to fix a scenario.
+#
+# The trees that need more say so themselves, and are installed separately on
+# purpose -- `make install-all` does all three:
+#   cloud/requirements.txt        FastAPI, SQLAlchemy, psycopg  (make install-cloud)
+#   app/package-lock.json         Node 22, jest, ts-jest        (make install-app)
+#   edge-vision/requirements.txt  PyYAML only, at runtime       (see its header)
+#
+# EVERY LINE HERE IS AUDITED. edge-vision/pipeline/licensing.py reads every
+# requirements*.txt in this repository, commented-out lines included, and fails
+# the build on anything under a network-copyleft licence -- see `make licence`
+# and the header of edge-vision/requirements.txt for why that is a commercial
+# constraint rather than a lint. Adding a package here is adding it to that
+# audit; check what it drags in before you do.
+
+pytest>=8.0                    # MIT -- every unit suite in the tree
+pytest-cov>=5.0                # MIT -- the coverage floors in `make coverage`
+PyYAML>=6.0                    # MIT -- scenarios, house surveys, site configs
