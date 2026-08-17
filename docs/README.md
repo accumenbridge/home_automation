@@ -1,6 +1,6 @@
 # Veyviz — documentation index
 
-Fifteen documents and this index, 8,442 lines. This page says which one answers your
+Sixteen documents and this index, 8,594 lines. This page says which one answers your
 question, in what order to read them, and which ones are safe to quote outside the
 building.
 
@@ -54,6 +54,14 @@ anything yet. Start **here** if you have a specific question.
    documents plus the compile and reachability items, gathered into one ordered list.
 4. [`phase-2-review.md`](phase-2-review.md) §6 — the same items with the firmware's
    reasoning attached.
+
+### I am deciding how the boards get designed
+
+[`atopile-evaluation.md`](atopile-evaluation.md) — whether the five board types should be
+drawn in KiCad or written in a hardware description language. §5 is the recommendation
+(pilot on the presence node, KiCad for the first mains board); §6 says what the evaluation
+did not do. The reusable conclusion, independent of the tool: the pin map should be data
+that `tools/` reads, not 801 lines of prose that nothing checks.
 
 ### I am about to switch a site from simulated to real
 
@@ -110,6 +118,7 @@ Each is an account written after the work, against the files that exist, not the
 | [`esphome-fidelity.md`](esphome-fidelity.md) | 831 | Audit of the simulated native API against real ESPHome | Verified against ESPHome's **GitHub source**, not its docs site (403 from this environment). An argument, not a measurement |
 | [`hardware-switch.md`](hardware-switch.md) | 386 | Simulated → real, and what the preflight can and cannot prove | §5 splits proven from not-proven. Both staleness notes `phase-7-review.md` §3.3 raised are now fixed: §2.3 describes the `make hardware` target as it is (`status` by default, `ARGS=enable` to switch), and §3.1/§7 record the `db.hold1` warning as closed |
 | [`kseb-tariff.md`](kseb-tariff.md) | 795 | Kerala LT-1A tariff structure, slabs, the cliff, ToD, solar | **Secondary-sourced and graded A/B/C.** §0 first, §11 before any rupee reaches a customer |
+| [`atopile-evaluation.md`](atopile-evaluation.md) | 266 | Code-defined hardware against the five board types: what it would buy us, what it would not, and the staged recommendation | **An assessment, not a trial.** Nothing was built and the package registry was unreachable — §6 lists what that leaves assumed |
 
 ---
 
